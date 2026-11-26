@@ -29,7 +29,7 @@ dev = [
     # Coverage of the full suite (`just q-check`).
     "pytest-cov>=7.1.0",
     # Typed models for JSON test tables (tests/test_backlog.py).
-    "pydantic>=2.12.0",
+    "pydantic>=2.14.4",
     # [testing]-[END]
     #
     # [linting]-[BEGIN]
