@@ -1,0 +1,153 @@
+# auth
+
+evocaslab shared Rust library. Rules for libraries: HQ
+[shared-libraries](https://github.com/evocaslab/hq/blob/main/practices/shared-libraries.md).
+
+## Install
+
+A git dependency pinned to a tag, never a branch (`Cargo.lock` records the commit):
+
+```toml
+[dependencies]
+auth = { git = "https://github.com/evocaslab/auth", tag = "v0.5.1" }
+```
+
+## Use
+
+Primitives for a web login with mandatory two-factor; no framework, no storage, no clock (functions take `now`).
+Each practice of HQ [auth-and-security](https://github.com/evocaslab/hq/blob/main/practices/auth-and-security.md)
+is asserted by a test in `tests/practices.rs`. What it is for, step by step: [docs/use-cases.md](docs/use-cases.md).
+
+| Module | What |
+| --- | --- |
+| `password` | Argon2id (OWASP floor 19 MiB / 2 / 1), `needs_rehash`, `burn` for unknown users, `Policy` (12+, 64+ allowed) |
+| `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
+| `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
+| `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
+| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes, single use) |
+| `secret` | XChaCha20-Poly1305 for small secrets (TOTP seeds) under labelled HMAC subkeys of one master `Key`; AAD-bound; key from bytes, hex or a `0600` file |
+| `second_factor` | one model for TOTP, security keys and recovery codes: `Enrolled`, `Policy` (`Off` / `Optional` / `Required { since, grace }`), `decide` -> `Decision` (`Proceed`, `Challenge`, `EnrolSoon`, `EnrolNow`), `may_remove` |
+| `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`) |
+| `readiness` | `check` -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
+| `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
+| `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
+| root | `constant_time_eq` |
+
+```rust
+use auth::password::{Hasher, Params, Policy};
+
+Policy::default().check("correct horse battery", "ali")?;
+let hasher = Hasher::new(Params::default())?;
+let phc = hasher.hash("correct horse battery")?;
+assert!(hasher.verify("correct horse battery", &phc));
+# Ok::<(), auth::Error>(())
+```
+
+Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
+`webauthn` module (pulls in `webauthn_rp`, `serde_json`).
+More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
+`cargo doc --open`.
+
+### Second factor: policy and security keys
+
+The app implements two small traits over its own tables and acts on the data `decide` returns:
+
+```rust,ignore
+use auth::second_factor::{Account, Decision, Enrolled, Policy, decide};
+use auth::webauthn::{RelyingParty, UserHandle, UserInfo};
+
+let relying_party = RelyingParty::new("example.com")?; // once; the registrable domain, never change it
+let policy = Policy::Required { since: rollout_date, grace: Duration::days(14) };
+
+// After the password step:
+match decide(policy, &Account { created_at, enrolled }, now) {
+    Decision::Challenge(factors) => { /* ask for the first of `factors` */ }
+    Decision::EnrolSoon { deadline } => { /* log in, offer enrolment, show the deadline */ }
+    Decision::EnrolNow => { /* enrolment page only */ }
+    Decision::Proceed => { /* in */ }
+    _ => { /* unknown: refuse */ }
+}
+
+// Enrolment and login, each a start (JSON for the page) and a finish (the page's reply):
+let json = relying_party.start_registration(&credentials, &mut ceremonies, &UserInfo { handle: &user, name, display_name })?;
+relying_party.finish_registration(&mut credentials, &mut ceremonies, &user, body, "YubiKey", now)?;
+let json = relying_party.start_authentication(&credentials, &mut ceremonies, &user)?;
+relying_party.finish_authentication(&mut credentials, &mut ceremonies, &user, body, now)?;
+```
+
+The page uses the standard browser API, no library:
+
+```js
+const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options); // or parseRequestOptionsFromJSON
+const credential = await navigator.credentials.create({ publicKey });          // or .get({ publicKey })
+await fetch(url, { method: "POST", body: JSON.stringify(credential.toJSON()) });
+```
+
+Why `webauthn_rp` and the guidance behind the settings: [docs/decisions/0001](docs/decisions/0001-webauthn-webauthn-rp.md).
+Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
+recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
+
+## Upgrading
+
+1. Change `tag = "vX.Y.Z"` in the consumer's `Cargo.toml`, run `cargo update -p auth`.
+2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the __Migration__ lines first.
+3. Run the consumer's gate and its compatibility test; if red, stay on the old tag and file an item.
+
+A fix needed in the library is a branch here and a new patch release, never a `[patch]` in the consumer.
+
+## Use with AI agents
+
+The repo ships one agent skill, [skills/auth/SKILL.md](skills/auth/SKILL.md): which module serves which login step,
+how to add the dependency, and the rules an app must keep around the library. It runs no scripts and fetches nothing.
+Copy the `skills/auth` folder into your agent's skills directory (for Claude Code, `.claude/skills/`) to use it; it
+targets auth 0.5 or later. The library has no CLI, so there is no `--json` contract; the API reference is
+`cargo doc --open --all-features`. This repo's own rules for agents that develop it are in [AGENTS.md](AGENTS.md).
+
+## Security
+
+Report a vulnerability privately; known advisories in the dependency tree and why they stay are listed in
+[SECURITY.md](SECURITY.md). `just q-bulwark` runs the bulwark static scan (needs `bulwark` on PATH and `BULWARK_RULES`).
+
+## Develop
+
+```bash
+just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-semver-checks via `cargo install --locked`)
+just q-fast      # edit loop
+just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
+just release 0.3.0        # on a clean main with a green gate: tag v0.3.0 (add `push` to push it)
+```
+
+The public API is the exported items, the cargo features and the config keys. `just q-semver` checks it against the
+last tag with `cargo-semver-checks`; `just release` runs it too. Tags are never moved or deleted.
+
+## Needs
+
+Generated from `needs.yaml` (`scripts/needs.py render`).
+
+<!-- needs:begin (generated by scripts/needs.py render; do not edit) -->
+| Need | Contexts | Level | Why |
+| --- | --- | --- | --- |
+| `git` (tool) | develop, ci, release | required | version control and worktrees |
+| `uv` (tool) | develop, test, ci | required | runs the Python tools, helper scripts and the hooks |
+| `python` (tool) | develop, test, ci | required | the interpreter uv installs for the gate scripts |
+| `just` (tool) | develop, test, ci, release | required | every command is a recipe |
+| `prek` (tool) | develop, ci | required | runs the gate hooks (.pre-commit-config.yaml) |
+| `cargo` (tool) | develop, test, ci, release | required | builds, lints and tests the crate |
+| `cargo-deny` (tool) | develop, ci | required | the gate checks advisories, licenses and sources (cargo deny check) |
+| `cargo-nextest` (tool) | develop, test, ci | required | runs the Rust tests and prints the slowest (.config/nextest.toml) |
+| `cargo-semver-checks` (tool) | develop, release | optional | catches an accidental API break against the last tag |
+| `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
+| `gh` (tool) | develop, release | required | pull requests and issues and registry clones |
+| `bulwark` (tool) | develop | optional | the static security scan (just q-bulwark): rules, osv, gitleaks |
+| `tmux` (tool) | develop | optional | hosts the Claude Code sessions (just cc-1) |
+| `claude` (tool) | develop | optional | Claude Code is the agent that works in this repo |
+| `crates.io,static.crates.io,github.com` (network) | develop, test, ci, release | required | the first build fetches crates and the advisory db; releases push a tag |
+<!-- needs:end -->
+
+## License
+
+Either of the Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT license ([LICENSE-MIT](LICENSE-MIT)),
+at your option (SPDX: `MIT OR Apache-2.0`).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
+defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

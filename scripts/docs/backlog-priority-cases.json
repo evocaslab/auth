@@ -1,0 +1,82 @@
+{
+  "note": "Shared by scripts/docs/test_backlog.py and crates/hq-core/src/backlog.rs: both read this table, so Python and Rust agree on the priority rule.",
+  "parse": [
+    {"input": "", "value": 0, "form": "number"},
+    {"input": "0", "value": 0, "form": "number"},
+    {"input": "-0", "value": 0, "form": "number"},
+    {"input": "15", "value": 15, "form": "number"},
+    {"input": "+5", "value": 5, "form": "number"},
+    {"input": "-10", "value": -10, "form": "number"},
+    {"input": "1000000", "value": 1000000, "form": "number"},
+    {"input": "-1000000", "value": -1000000, "form": "number"},
+    {"input": "1000001", "form": "invalid"},
+    {"input": "99999999999", "form": "invalid"},
+    {"input": "high", "value": 10, "form": "legacy"},
+    {"input": "normal", "value": 0, "form": "legacy"},
+    {"input": "low", "value": -10, "form": "legacy"},
+    {"input": "urgent", "form": "invalid"},
+    {"input": "High", "form": "invalid"},
+    {"input": "1.5", "form": "invalid"},
+    {"input": "1_0", "form": "invalid"},
+    {"input": "+", "form": "invalid"},
+    {"input": "-", "form": "invalid"},
+    {"input": "١٢", "form": "invalid"}
+  ],
+  "bands": [
+    {"priority": 1000000, "band": "urgent"},
+    {"priority": 30, "band": "urgent"},
+    {"priority": 29, "band": "high"},
+    {"priority": 10, "band": "high"},
+    {"priority": 9, "band": "normal"},
+    {"priority": 0, "band": "normal"},
+    {"priority": -9, "band": "normal"},
+    {"priority": -10, "band": "low"},
+    {"priority": -29, "band": "low"},
+    {"priority": -30, "band": "someday"},
+    {"priority": -1000000, "band": "someday"}
+  ],
+  "rank": {
+    "today": "2026-11-01",
+    "items": [
+      {"id": "B-261001-a", "fields": {"priority": "10", "size": "s"}},
+      {"id": "B-261002-b", "fields": {"priority": "10", "size": "m", "depends_on": "B-261001-a"}},
+      {"id": "B-261003-c", "fields": {"size": "l", "due": "2026-10-30"}},
+      {"id": "B-261004-d", "fields": {"priority": "25"}},
+      {"id": "B-261005-g", "fields": {"priority": "35"}},
+      {"id": "B-261020-e", "fields": {"priority": "-40", "size": "xl"}},
+      {"id": "B-261031-f", "fields": {"due": "2026-11-16"}}
+    ],
+    "order": [
+      {"id": "B-261005-g", "band": "urgent", "score": 3, "dependents": 0, "blocked_by": []},
+      {"id": "B-261004-d", "band": "high", "score": 4, "dependents": 0, "blocked_by": []},
+      {"id": "B-261001-a", "band": "high", "score": 14, "dependents": 1, "blocked_by": []},
+      {"id": "B-261002-b", "band": "high", "score": 4, "dependents": 0, "blocked_by": ["B-261001-a"]},
+      {"id": "B-261003-c", "band": "high", "score": 15, "dependents": 0, "blocked_by": []},
+      {"id": "B-261031-f", "band": "normal", "score": 8, "dependents": 0, "blocked_by": []},
+      {"id": "B-261020-e", "band": "someday", "score": 0, "dependents": 0, "blocked_by": []}
+    ]
+  },
+  "dependencies": [
+    {
+      "items": [
+        {"id": "B-261001-a", "depends_on": "B-261009-gone"},
+        {"id": "B-261002-b", "depends_on": "B-261001-a"}
+      ],
+      "problems": [
+        "B-261001-a.md: `depends_on` names `B-261009-gone`, which is not an open item (finished: remove it)"
+      ]
+    },
+    {
+      "items": [
+        {"id": "B-261003-c", "depends_on": "B-261001-a"},
+        {"id": "B-261001-a", "depends_on": "[B-261002-b]"},
+        {"id": "B-261002-b", "depends_on": "B-261003-c, B-261004-d"},
+        {"id": "B-261004-d", "depends_on": "B-261004-d"}
+      ],
+      "problems": [
+        "B-261001-a.md: `depends_on` cycle B-261001-a -> B-261002-b -> B-261003-c -> B-261001-a",
+        "B-261004-d.md: `depends_on` cycle B-261004-d -> B-261004-d"
+      ]
+    }
+  ]
+}

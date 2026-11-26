@@ -1,0 +1,150 @@
+# Changelog
+
+All notable changes to this library. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions: [SemVer](https://semver.org/) (breaking = major, minor while `0.x`).
+Every major version carries a __Migration__ line: what a consumer changes to upgrade.
+
+## [Unreleased]
+
+## [0.5.1] - 2026-11-26
+
+Nothing breaks for 0.5.0 users.
+
+### Changed
+
+- Fresh public history: the repo starts again from one commit of this tree under the org identity; the old
+  history and tags up to v0.5.0 stay in the private archive repo `auth-history`. __Migration__: move the
+  git tag pin to `v0.5.1` (older tags are not in this repo) and run `cargo update -p auth`.
+- License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) instead of `LicenseRef-Proprietary`.
+- The TOTP rendering test builds its `secret=` expectation from the RFC 6238 base32 constant, so a secret scan of
+  the history finds no `secret=` literal.
+
+### Added
+
+- Brand kit: `brand/brand.yaml` (name, EvoCASLab umbrella colours, no own mark) and the brand book `docs/brand.md`.
+
+### Security
+
+- `url` 2.5.8 -> 2.5.9 in `Cargo.lock` (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:` URLs;
+  pulled in by `webauthn_rp`, feature `webauthn`). The two advisories without a fix are listed in `SECURITY.md`.
+
+## [0.5.0] - 2026-11-22
+
+Nothing breaks for 0.4.0 users.
+
+### Added
+
+- `totp::Secret::seal` and `Secret::open`: the seed encrypted at rest under a labelled subkey and bound to its owner
+  (user id), so apps stop writing the same `Key::encrypt` wrapper.
+- `totp::looks_like_code`: one "code" field for authenticator and recovery codes (exactly six digits, spaces and
+  dashes dropped, is an authenticator code).
+- `recovery::digest_under`: the recovery-code digest under the master key's labelled subkey.
+
+### Fixed
+
+- `webauthn`: `finish_authentication` and `finish_passwordless` now store the login state (and `last_used_at`) on every
+  successful login. Before, an authenticator without a signature counter (a synced passkey) left the state unchanged,
+  so the update was skipped and `last_used_at` stayed empty.
+- `throttle`: `Throttle::check` prunes the checked key on every call but sweeps all other keys at most once per window,
+  not on every attempt. Throttle answers are unchanged.
+
+## [0.4.0] - 2026-11-04
+
+### Added
+
+- `readiness` (always compiled): `check(&Input) -> Report` for the startup self-check. Names every problem with a
+  reason: RP id not the public URL host or a parent domain, RP id `localhost` for a real host, IP-address host,
+  public URL missing or unparsable, no or insecure origins (only `https://` and `localhost`), origin outside the RP id,
+  secrets key missing. `Report::summary` is one log line; `Report::reasons` / `problems` feed `/auth/me`.
+- `step_up` (always compiled): `StepUp`, `Proof` (`Password`, `Totp`, `Passkey { asserted_at }`), `Credentials`,
+  `Outcome` (`Granted(Grant)` / `Refused(Refusal)`), `Method`. One check for password, TOTP code (accepted once, step
+  returned for the replay guard) or a fresh passkey assertion (default max age 60 s). Storage-free: the app loads the
+  credentials, runs the passkey ceremony with `webauthn`, stores `Grant::expires_at`.
+- `webauthn`: passwordless passkey sign-in, opt-in. `RelyingParty::start_passkey_registration` /
+  `finish_passkey_registration` (discoverable credential, user verification required; `Credential::discoverable`),
+  `start_passwordless` / `finish_passwordless` -> `Passwordless { user, .. }` (the user handle resolves the account).
+  Typed `PasswordlessError`: `UnknownCredential`, `UserHandleMismatch`, `NotAPasskey`, `UserVerificationMissing`,
+  `CounterRegression`, `Refused(Error)`. Second-factor keys and passkeys coexist and have separate ceremonies.
+- `second_factor`: `Enrolled::{passkeys, passwordless}`, `Enrolled::may_enable_passwordless` (two passkeys,
+  `MIN_PASSKEYS_FOR_PASSWORDLESS`), `Factor::Passkey` (`may_remove` keeps the last passkey while passwordless is on),
+  `Login::{Password, Passkey}` and `decide_login` (a passkey login proceeds with no second factor, or is
+  `Decision::PasswordlessOff` when the account did not opt in).
+- Requested by R-2611041801-907e.
+
+### Changed (breaking)
+
+- `webauthn::CredentialStore` has a new required method `find(id) -> Option<Credential>` (one `SELECT` by id).
+- `webauthn::Credential` has a new field `discoverable: bool`; `second_factor::Enrolled` has new fields `passkeys`
+  and `passwordless`. Struct literals of these types stop compiling.
+- __Migration__: store a `discoverable` column (default `false` for existing rows), implement `find`, fill
+  `Enrolled::passkeys` from the discoverable rows (`passwordless` from a user flag, default `false`), or build
+  `Enrolled` with `..Enrolled::default()`. Nothing else changes for 0.3.0 users; the version bump is for the release.
+
+## [0.3.0] - 2026-11-02
+
+### Added
+
+- `second_factor` (always compiled): `Factor`, `Enrolled`, `Policy` (`Off`, `Optional`, `Required { since, grace }`),
+  `Account`, `Decision` (`Proceed`, `Challenge`, `EnrolSoon { deadline }`, `EnrolNow`; non-exhaustive), `decide`,
+  `may_remove`. One model for TOTP, security keys and recovery codes; recovery codes never satisfy `Required`; the
+  grace period counts from the later of the policy start and the account creation.
+- `webauthn` (feature `webauthn`, default off): passkeys and security keys as a second factor. `RelyingParty`
+  (`new`, `with_origins`, `start_registration`, `finish_registration`, `start_authentication`,
+  `finish_authentication`), `UserHandle`, `UserInfo`, `Credential`, `Authenticated`, the storage traits
+  `CredentialStore` and `CeremonyStore`, and `MemoryStore` for tests. Several credentials per user, existing ones
+  excluded at registration, single-use ceremonies, a signature counter that must grow, compare-and-set of the
+  stored state, origin and RP ID checked. Standard W3C JSON in and out. Choice and reasons:
+  [docs/decisions/0001](docs/decisions/0001-webauthn-webauthn-rp.md).
+- `Error::WebAuthn`, `Error::Store`.
+- New dependencies, only with the feature `webauthn`: `webauthn_rp` (pure Rust, MIT or Apache-2.0), `serde_json`.
+  `deny.toml` ignores RUSTSEC-2023-0071 and RUSTSEC-2026-0387 with reasons (public-key verification only).
+- Example `second_factor`; ceremony tests with a software authenticator in `tests/webauthn.rs`.
+
+MSRV: building with `webauthn` needs Rust 1.86 (the crate's 1.87 covers it). Nothing breaks for 0.2.0 users.
+
+## [0.2.0] - 2026-11-02
+
+### Added
+
+- `secret`: `Key` (`from_bytes`, `from_hex`, `from_file` requiring mode `0600` on unix, `create_file`, `generate`,
+  `id`, `subkey`, `encrypt`, `decrypt`), `Subkey`; XChaCha20-Poly1305 under `HMAC-SHA-256(master, label)`, AAD-bound,
+  sealed layout `nonce || ciphertext || tag`, zeroized on drop. The crate reads no environment variable.
+- `email`: `normalize` (trim, lower-case, punycode the domain with `idna`, shape check).
+- `Error::Key`, `Error::Decrypt`, `Error::Email` (the enum is `non_exhaustive`).
+- New dependencies: `chacha20poly1305`, `idna`.
+
+__Migration__ (nothing breaks for 0.1.0 users; this is for adopting the modules):
+
+- hq-auth `SecretKey` / teleporto `AuthKey` -> `secret::Key`: `encrypt` and `decrypt` take the subkey label as first
+  argument (pass the old `"hq-web:totp-secret:v1"` / `"teleporto:totp-secret:v1"` and stored ciphertexts keep
+  decrypting; layout and `id` are unchanged). `encrypt` returns `Vec<u8>` (no `Result`). `load_or_create` becomes
+  `from_file` (refuses an open file) plus `create_file` (parent directory must exist, caller creates it).
+  `recovery_digest` is `recovery::digest(key.subkey(old_label).as_bytes(), code)`; `setup_code` stays in the app.
+  `default_key_path` and the `TELEPORTO__AUTH__KEY` env var are the app's to read.
+- hq-auth `email::normalize_email`, optiomni `email::normalize`, teleporto `normalize_email`: one `email::normalize`
+  returning `Error::Email(reason)`. Stricter than each copy: the local part must be ASCII (teleporto already,
+  optiomni did not check), none of `<>,;"` anywhere (new for all), domain labels 1 to 63 octets without leading or
+  trailing `-` (optiomni did not check), domain <= 253. A non-ASCII domain is punycoded (hq-auth refused it;
+  teleporto lower-cased ASCII only and refused it). Existing stored addresses that break these rules need a look.
+
+## [0.1.0] - 2026-11-01
+
+First release: the best piece of each of the four diverged copies (HQ `hq-auth`, teleporto, another
+app, optiomni), as one crate.
+
+### Added
+
+- `password`: Argon2id `Hasher` (`hash`, `verify`, `needs_rehash`, `burn`), `Params` (default = OWASP floor), `Policy`.
+- `totp`: RFC 6238 `Secret` (`check`, `check_after`, `code_at`, `otpauth_url`, base32), QR rendering behind the `qr` feature.
+- `token`: 256-bit `Token`, `digest`, `digest_of_received`.
+- `recovery`: `Codes` (ten codes, rejection-sampled symbols), keyed `digest` and `matches`.
+- `throttle`: `Throttle`, `LockoutPolicy`, `PendingStore`.
+- `constant_time_eq`: constant-time byte comparison (now over `subtle`).
+- Practice tests in `tests/practices.rs`.
+
+[Unreleased]: https://github.com/evocaslab/auth/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/evocaslab/auth/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/evocaslab/auth/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/evocaslab/auth/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/evocaslab/auth/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/evocaslab/auth/releases/tag/v0.1.0
