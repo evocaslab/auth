@@ -1,0 +1,30 @@
+# cargo-deny: advisories, licenses, bans and sources (HQ practices/supply-chain-security.md).
+[advisories]
+version = 2
+# RUSTSEC-2023-0071 (Marvin timing attack) hits RSA *private-key* operations. `webauthn_rp` (feature
+# `webauthn`) pulls in `rsa` only to verify RS256 assertion signatures, a public-key operation; this crate
+# never signs or decrypts with RSA. Re-check when `rsa` ships a fix or `webauthn_rp` drops it.
+#
+# RUSTSEC-2026-0387 (crypto-bigint < 0.7.6: secret-dependent branches in big-integer arithmetic) comes in with
+# `elliptic-curve 0.13` (p256/p384), which `webauthn_rp` uses for signature *verification* of public data; 0.7.6
+# is not compatible with that RustCrypto generation. No secret integer is processed by this crate; the dev-only
+# `p256` signs with throw-away test keys. Re-check when `webauthn_rp` moves to elliptic-curve 0.14.
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387"]
+
+[licenses]
+version = 2
+# A dependency whose license is not listed fails; add one only after reading it, with a reason.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+# The crate itself is private.
+private = { ignore = true }
+# Allow-list entries stay when no dependency uses them yet.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

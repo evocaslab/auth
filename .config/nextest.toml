@@ -1,0 +1,5 @@
+# Print the slowest tests on every run (HQ continuous-improvement, "Tests as a measured system").
+# A test over `period` is reported SLOW with its time; one over period x terminate-after is killed.
+[profile.default]
+slow-timeout = { period = "10s", terminate-after = 6 }
+final-status-level = "slow"

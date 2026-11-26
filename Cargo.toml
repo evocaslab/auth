@@ -1,0 +1,61 @@
+[package]
+name = "auth"
+version = "0.5.1"
+edition = "2024"
+# MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
+rust-version = "1.87"
+description = "evocaslab auth primitives: Argon2id passwords, TOTP, WebAuthn, second-factor policy, tokens, recovery codes, throttles, secrets at rest, e-mail"
+repository = "https://github.com/evocaslab/auth"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+# Private library: `cargo publish` is refused; delivery is a git tag (HQ practices/shared-libraries.md).
+publish = false
+
+# Document every cargo feature here, one comment line each, and what it pulls in.
+[features]
+default = []
+# QR codes for TOTP enrollment (`totp::qr_svg`, `totp::qr_text`); pulls in `qrcodegen`.
+qr = ["dep:qrcodegen"]
+# WebAuthn / FIDO2 security keys and passkeys as a second factor (`webauthn`); pulls in `webauthn_rp` (pure Rust,
+# RustCrypto) and `serde_json`.
+webauthn = ["dep:webauthn_rp", "dep:serde_json"]
+
+[dependencies]
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4.3"
+idna = "1.1.0"
+qrcodegen = { version = "1.8.0", optional = true }
+sha1 = "0.11"
+sha2 = "0.11.1"
+subtle = "2.6.1"
+serde_json = { version = "1", optional = true }
+time = { version = "0.3.55", default-features = false }
+webauthn_rp = { version = "0.3.0", optional = true, default-features = false, features = ["bin", "serde_relaxed", "serializable_server_state"] }
+zeroize = { version = "1.9.1", features = ["derive"] }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+# Software authenticator for the WebAuthn ceremony tests (signing side only).
+p256 = { version = "0.13", features = ["ecdsa"] }
+base64 = "0.22"
+
+# The example uses the optional module.
+[[example]]
+name = "second_factor"
+required-features = ["webauthn"]
+
+# Dev builds: line tables only for this crate, no debug info for dependencies (faster builds, smaller target/).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

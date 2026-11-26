@@ -1,0 +1,2 @@
+# Product names that clippy::doc_markdown would otherwise ask to put in backticks; ".." keeps the defaults.
+doc-valid-idents = ["WebAuthn", "YubiKey", ".."]

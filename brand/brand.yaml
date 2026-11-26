@@ -1,0 +1,44 @@
+# Brand source of truth for auth, a shared library of EvoCASLab. auth has no mark of its own: it carries the
+# EvoCASLab umbrella colours (evocaslab/site docs/brand.md) and is written as the plain word "auth".
+# Prose and rules: ../docs/brand.md.
+schema: 1
+
+languages:
+  - {code: en, label: Eng, name: English}
+default_language: en
+
+name:
+  en: auth
+tagline:
+  en: Sign-in parts, tested once.
+mission:
+  en: Gives every Rust web service the same tested sign-in parts (password hashing and policy, TOTP, WebAuthn keys, pending logins, sealed secrets), so each service follows the auth-and-security practices without writing them again.
+vision:
+  en: A new service adds a second factor and safe passwords by choosing auth's features, not by reading RFCs.
+
+# EvoCASLab umbrella colours: forest-green accent, hologram-cyan glass.
+roles:
+  paper:          {light: "#F5F8F6", dark: "#0F1714", meaning: {en: Page background}}
+  surface:        {light: "#FFFFFF", dark: "#16211D", meaning: {en: "Cards, inputs"}}
+  ink:            {light: "#13201B", dark: "#E6EFEB", meaning: {en: Body text}}
+  muted:          {light: "#4A5A53", dark: "#A8B8B1", meaning: {en: Secondary text}}
+  primary:        {light: "#0A6B4A", dark: "#4FD1A5", meaning: {en: "The one accent: links, buttons"}}
+  on-primary:     {light: "#FFFFFF", dark: "#08201A", meaning: {en: Text on the accent}}
+  glass:          {light: "#0E7490", dark: "#67D4EE", meaning: {en: Secondary accent, decorative}}
+  focus:          {light: "#13201B", dark: "#E6EFEB", meaning: {en: Keyboard focus ring}}
+
+pairs:
+  - {fg: ink, bg: paper, kind: text, level: aaa, use: Body text on the page}
+  - {fg: muted, bg: paper, kind: text, level: aa, use: Secondary text on the page}
+  - {fg: primary, bg: paper, kind: text, level: aa, use: Link on the page}
+  - {fg: on-primary, bg: primary, kind: text, level: aa, use: Button label on the accent}
+  - {fg: focus, bg: paper, kind: ui, level: aa, use: Focus ring on the page}
+
+fonts:
+  body:
+    family: system-ui
+    fallback: [Segoe UI, Roboto, Noto Sans, sans-serif]
+    note: A library has no site of its own yet; docs render in the platform font.
+
+# No own mark: the EvoCASLab mark (evocaslab/site public/brand/) stands for the lab, the word "auth" for the library.
+assets: []
