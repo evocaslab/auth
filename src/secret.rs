@@ -1,0 +1,240 @@
+//! Secrets at rest: small secrets (a TOTP seed, a recovery key) encrypted with XChaCha20-Poly1305 under a subkey
+//! of one master [`Key`].
+//!
+//! The master key is 32 bytes that the caller loads ([`Key::from_bytes`], [`Key::from_hex`], [`Key::from_file`]);
+//! this crate reads no environment variable and picks no path. Every purpose gets its own subkey,
+//! `HMAC-SHA-256(master, label)`, so a key for the TOTP seeds is never the key for the recovery digests
+//! ([`Key::subkey`] hands out the raw bytes for HMAC use, e.g. [`crate::recovery::digest`]). The `aad` binds a
+//! ciphertext to its row (`"user:42"`): moved to another row, it fails to decrypt.
+//!
+//! Sealed layout: `nonce (24 bytes) || ciphertext || tag (16 bytes)`; the nonce is random per call (192 bits, so
+//! random nonces are safe). Store the key [`Key::id`] beside the ciphertext to know which key made it when keys
+//! are rotated. Keep the key apart from database backups.
+//!
+//! Wrong key, wrong label, wrong `aad`, tampering and truncation all give the same [`Error::Decrypt`].
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use sha2::{Digest as _, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::hmac::hmac;
+use crate::random::{bytes as random_bytes, hex};
+use crate::{Error, Result};
+
+/// Length of a key and of a subkey in bytes.
+pub const KEY_LEN: usize = 32;
+/// Length of the nonce in front of a sealed secret.
+pub const NONCE_LEN: usize = 24;
+/// Bytes a sealed secret adds to the plaintext: nonce plus tag.
+pub const OVERHEAD: usize = NONCE_LEN + 16;
+
+/// The master key. Zeroized on drop; `Debug` shows only the [`id`](Key::id).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct Key {
+    bytes: [u8; KEY_LEN],
+    #[zeroize(skip)]
+    id: String,
+}
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Key")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A 32-byte key for one purpose, derived from a [`Key`]. Zeroized on drop; `Debug` hides the bytes.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct Subkey([u8; KEY_LEN]);
+
+impl Subkey {
+    /// The raw bytes, e.g. as the HMAC key of [`crate::recovery::digest`].
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Subkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Subkey(..)")
+    }
+}
+
+impl Key {
+    /// Wrap raw key bytes (from a secret store or the environment, read by the caller).
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        let id = hex(&Sha256::digest(bytes)[..4]);
+        Self { bytes, id }
+    }
+
+    /// A fresh random key.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self::from_bytes(random_bytes())
+    }
+
+    /// Parse 64 hex characters (surrounding whitespace allowed).
+    ///
+    /// # Errors
+    /// [`Error::Key`] when the text is not 64 hex characters.
+    pub fn from_hex(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let bad = || Error::Key("expected 64 hex characters (a 32-byte key)".to_owned());
+        if text.len() != KEY_LEN * 2 || !text.is_ascii() {
+            return Err(bad());
+        }
+        let mut bytes = [0_u8; KEY_LEN];
+        for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+            let pair = std::str::from_utf8(pair).map_err(|_| bad())?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| bad())?;
+        }
+        let key = Self::from_bytes(bytes);
+        bytes.zeroize();
+        Ok(key)
+    }
+
+    /// The key as 64 hex characters, to store it. Handle the result as the secret it is.
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        hex(&self.bytes)
+    }
+
+    /// Load a key from a file of 64 hex characters. On unix the file must not be readable or writable by group or
+    /// others (mode `0600`).
+    ///
+    /// # Errors
+    /// [`Error::Key`] when the file cannot be read, is too open, or holds no valid key.
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let io = |source: std::io::Error| file_error(path, &source.to_string());
+        check_mode(path)?;
+        let mut text = fs::read_to_string(path).map_err(io)?;
+        let key = Self::from_hex(&text).map_err(|_| file_error(path, "expected 64 hex characters"));
+        text.zeroize();
+        key
+    }
+
+    /// Create `path` (mode `0600`, never overwriting) holding a fresh random key, and return it. The parent
+    /// directory must exist.
+    ///
+    /// # Errors
+    /// [`Error::Key`] when the file exists or cannot be written.
+    pub fn create_file(path: &Path) -> Result<Self> {
+        let io = |source: std::io::Error| file_error(path, &source.to_string());
+        let key = Self::generate();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(io)?;
+        let mut text = format!("{}\n", key.to_hex());
+        let written = file.write_all(text.as_bytes());
+        text.zeroize();
+        written.map_err(io)?;
+        file.sync_all().map_err(io)?;
+        Ok(key)
+    }
+
+    /// Short id of this key (first 8 hex characters of its SHA-256): store it with each ciphertext.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The subkey for one purpose: `HMAC-SHA-256(master, label)`. Use a versioned label naming the app and the
+    /// use, e.g. `"teleporto:totp-secret:v1"`.
+    #[must_use]
+    pub fn subkey(&self, label: &str) -> Subkey {
+        let mut sub = hmac::<Sha256>(&self.bytes, label.as_bytes());
+        let mut out = [0_u8; KEY_LEN];
+        out.copy_from_slice(&sub);
+        sub.zeroize();
+        Subkey(out)
+    }
+
+    /// Encrypt `plaintext` under the subkey for `label`, bound to `aad`. Returns `nonce || ciphertext || tag`.
+    ///
+    /// # Panics
+    /// Never for a secret: the cipher fails only on input near its 256 GiB limit.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the AEAD fails only on oversized input, never for a secret"
+    )]
+    pub fn encrypt(&self, label: &str, plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+        let nonce_bytes: [u8; NONCE_LEN] = random_bytes();
+        let sealed = self
+            .cipher(label)
+            .encrypt(
+                &XNonce::from(nonce_bytes),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
+            .expect("XChaCha20-Poly1305 cannot fail for in-memory input");
+        let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&sealed);
+        out
+    }
+
+    /// Decrypt what [`Key::encrypt`] produced, with the same `label` and `aad`.
+    ///
+    /// # Errors
+    /// [`Error::Decrypt`] when the data is too short or tampered, or was made with another key, label or `aad`.
+    pub fn decrypt(&self, label: &str, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+        if sealed.len() < OVERHEAD {
+            return Err(Error::Decrypt);
+        }
+        let (nonce, body) = sealed.split_at(NONCE_LEN);
+        let nonce = XNonce::try_from(nonce).map_err(|_| Error::Decrypt)?;
+        self.cipher(label)
+            .decrypt(&nonce, Payload { msg: body, aad })
+            .map_err(|_| Error::Decrypt)
+    }
+
+    fn cipher(&self, label: &str) -> XChaCha20Poly1305 {
+        let sub = self.subkey(label);
+        XChaCha20Poly1305::new(sub.as_bytes().into())
+    }
+}
+
+fn file_error(path: &Path, why: &str) -> Error {
+    Error::Key(format!("{}: {why}", path.display()))
+}
+
+/// Refuse a key file that group or others can read or write.
+#[cfg(unix)]
+fn check_mode(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = fs::metadata(path)
+        .map_err(|source| file_error(path, &source.to_string()))?
+        .permissions()
+        .mode()
+        & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(file_error(
+            path,
+            &format!("mode {mode:04o} is open to others; run `chmod 600`"),
+        ));
+    }
+    Ok(())
+}
+
+/// No mode bits to check off unix.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the unix check")]
+fn check_mode(_path: &Path) -> Result<()> {
+    Ok(())
+}

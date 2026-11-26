@@ -1,0 +1,72 @@
+//! `auth`: evocaslab auth primitives, framework- and storage-agnostic.
+//!
+//! The building blocks of a web login with mandatory two-factor, each with the practices of HQ
+//! `practices/auth-and-security.md` built in and asserted by `tests/practices.rs`:
+//!
+//! | Module | What | Practice |
+//! | --- | --- | --- |
+//! | [`password`] | Argon2id hash, verify, rehash check, dummy verify, policy | OWASP profile (19 MiB, 2, 1); rehash on login; 12+ chars, 64+ allowed |
+//! | [`totp`] | RFC 6238 codes (6 digits, 30 s, one step of skew), replay guard, `otpauth` URL | a step is accepted once |
+//! | [`token`] | 256-bit opaque tokens, SHA-256 digests | only the digest is stored; malformed input never reaches a lookup |
+//! | [`recovery`] | ten single-use codes, keyed HMAC digests | unbiased symbols, a stolen database does not give the codes |
+//! | [`throttle`] | sliding-window rate limit, lockout rule, pending-login store | refused attempts count; 5 min, 5 wrong codes, single use |
+//! | [`secret`] | XChaCha20-Poly1305 for small secrets, labelled subkeys from one master key | a leaked database alone gives no secret; wrong key, label or AAD fails |
+//! | [`second_factor`] | factor model shared by TOTP, security keys and recovery codes; `Policy` (off / optional / required + grace) and `decide` | recovery codes never satisfy `required`; the last primary factor cannot be removed |
+//! | `webauthn` (feature `webauthn`) | passkeys and security keys: registration and authentication ceremonies over `CredentialStore` and `CeremonyStore` | single-use ceremony, counter must grow, origin and RP ID checked, several credentials per user |
+//! | [`readiness`] | startup self-check: RP id vs public URL host, origins, secrets key | a misconfigured RP id strands passkeys; one log line and a list of reasons for `/auth/me` |
+//! | [`step_up`] | `StepUp`: password, TOTP code or fresh passkey assertion, typed `Outcome` | a TOTP code is accepted once; a stale assertion is refused |
+//! | [`email`] | trim, lower-case, punycode the domain, shape check | ASCII local part, 64 / 254 octets, one `@` |
+//! | [`constant_time_eq`] | timing-safe compare | length-only timing |
+//!
+//! The crate keeps no state of its own and reads no clock: functions that need the time take it as an
+//! argument, so a test can move it. Secrets ([`totp::Secret`], [`token::Token`], [`recovery::Codes`])
+//! are zeroized on drop and redact themselves in `Debug`.
+//!
+//! # Example
+//!
+//! ```
+//! use auth::password::{Hasher, Params};
+//!
+//! let hasher = Hasher::new(Params::cheap())?; // production: `Params::default()`
+//! let phc = hasher.hash("correct horse battery")?;
+//! assert!(hasher.verify("correct horse battery", &phc));
+//! # Ok::<(), auth::Error>(())
+//! ```
+#![deny(missing_docs)]
+
+mod hmac;
+
+pub mod email;
+pub mod error;
+pub mod password;
+pub mod random;
+pub mod readiness;
+pub mod recovery;
+pub mod second_factor;
+pub mod secret;
+pub mod step_up;
+pub mod throttle;
+pub mod token;
+pub mod totp;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
+
+pub use error::{Error, Result};
+
+use subtle::ConstantTimeEq as _;
+
+/// Compare two byte strings without leaking, through timing, where they first differ.
+///
+/// The running time depends on the length of the inputs only, never on their content. Strings of
+/// different lengths are never equal.
+///
+/// # Examples
+///
+/// ```
+/// assert!(auth::constant_time_eq(b"token", b"token"));
+/// assert!(!auth::constant_time_eq(b"token", b"tokeN"));
+/// ```
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}

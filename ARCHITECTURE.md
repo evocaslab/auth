@@ -1,0 +1,129 @@
+# Architecture
+
+Reviewed against the code on 2026-11-13.
+
+`auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
+evocaslab apps (HQ web, optiomni, teleporto, report-bot). It runs inside the app's process, keeps no state and reads
+no clock; the app supplies storage (two small traits for WebAuthn) and the time.
+
+Colours repeat what the shapes already say (person: stadium, service: box, store: cylinder, external: dashed outline),
+see the [palette](https://github.com/evocaslab/hq/blob/main/practices/architecture-diagrams.md#colour).
+
+## Context
+
+```mermaid
+flowchart LR
+    accTitle: Context
+    accDescr: A user logs in through a browser to an app that embeds the auth library. The app keeps users, credentials and pending ceremonies in its own database. The browser's authenticator signs WebAuthn challenges.
+    user(["User [person]"]) -->|"password, code, key tap [HTTPS]"| app["App [Rust service, embeds auth]"]
+    app -->|"reads, writes [SQL]"| db[("App database [store]")]
+    app -.->|"challenge, assertion [WebAuthn]"| authn["Authenticator [external]"]
+    classDef person fill:#F2E6ED,stroke:#A8558A,stroke-width:2px,color:#1B1F24
+    classDef service fill:#D9EAF3,stroke:#0072B2,stroke-width:2px,color:#1B1F24
+    classDef store fill:#E0ECE0,stroke:#2E7D32,stroke-width:2px,color:#1B1F24
+    classDef external fill:#E9E9E9,stroke:#6E6E6E,stroke-width:2px,color:#1B1F24,stroke-dasharray:5 3
+    class user person
+    class app service
+    class db store
+    class authn external
+```
+
+## Containers
+
+```mermaid
+flowchart TB
+    accTitle: Containers
+    accDescr: The only runnable unit is the app, which links the auth library into its process and keeps all state in its own database. The app calls the library; with the webauthn feature the library calls back into the app's store implementations.
+    subgraph proc["App process"]
+        app["App [Rust service]"]
+        lib["auth [Rust library, linked in]"]
+        app -->|"calls: policy, hashing, codes, tokens [Rust]"| lib
+        lib -.->|"optional: store trait calls [feature webauthn]"| app
+    end
+    db[("App database [store]")]
+    app -->|"reads, writes [SQL]"| db
+    classDef service fill:#D9EAF3,stroke:#0072B2,stroke-width:2px,color:#1B1F24
+    classDef store fill:#E0ECE0,stroke:#2E7D32,stroke-width:2px,color:#1B1F24
+    class app,lib service
+    class db store
+```
+
+The library is not a runnable unit: it owns no storage and no clock. The two storage traits (`CredentialStore`,
+`CeremonyStore`) are in the codemap below. Cargo features (`Cargo.toml`, `[features]`; none is on by default):
+
+| Feature | Adds | Pulls in |
+| --- | --- | --- |
+| `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
+| `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn_rp`, `serde_json` |
+
+Flows and states: [sign-in](docs/architecture/flows/sign-in.md), [passkey ceremonies](docs/architecture/flows/passkey.md),
+[step-up](docs/architecture/flows/step-up.md), [second-factor states](docs/architecture/second-factor.md). No generated
+view: the module list is the one `src/lib.rs` declares, and `tests/architecture_pins.rs` fails when the codemap or the
+feature table drifts from `src/`, `tests/` and `Cargo.toml`, so a generator would only repeat that check.
+
+## Codemap
+
+One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests/*.rs` file has no row.
+
+| File | Role |
+| --- | --- |
+| `src/lib.rs` | crate root: module list, `Error` re-export, `constant_time_eq` |
+| `src/error.rs` | the crate's `Error` type; no variant carries a secret |
+| `src/random.rs` | OS random bytes (`getrandom`), the one source for every secret |
+| `src/hmac.rs` | HMAC over SHA-1 and SHA-256, private (used by `totp`, `recovery`, `secret`) |
+| `src/password.rs` | Argon2id `Hasher`: hash, verify, burn |
+| `src/email.rs` | e-mail address normalisation |
+| `src/secret.rs` | secrets at rest: `Key` and subkeys |
+| `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
+| `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
+| `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
+| `src/recovery.rs` | single-use recovery codes and their keyed digests |
+| `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
+| `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
+| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage and no clock |
+| `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
+| `tests/practices.rs` | the promises every consumer gets by upgrading |
+| `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
+| `tests/properties.rs` | parsers of client text never panic and round-trip |
+| `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
+| `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
+| `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/context_map.rs` | the context map below against `src/` |
+| `tests/architecture_pins.rs` | codemap, feature table and flow participants against the code |
+
+## Invariants
+
+- No module reads the clock, the environment or a database: the app passes `now` and implements the traits.
+- A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
+  only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
+- A ceremony is single use and a security key's signature counter, when non-zero, must grow (`tests/webauthn.rs`).
+- A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
+  (`src/second_factor.rs` tests, `tests/practices.rs`).
+
+## Context map
+
+Three contexts inside one crate; each owns the modules below, and `tests/context_map.rs` fails when a `src/` module
+is in none of them or a listed module is gone. Dependency direction: `factors` and `sessions` may use `identity`, `sessions` never `factors`;
+`identity` uses neither. Their words are in the Vocabulary table below.
+
+<!-- context-map:start -->
+| Context | Owns (`src/`) | Glossary terms |
+| --- | --- | --- |
+| identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
+| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up` | factor, code, claim |
+| sessions | `token`, `throttle`, `readiness` | token, session |
+<!-- context-map:end -->
+
+## Vocabulary
+
+One bounded context: the library's words are fixed here, and a caller keeps its own meaning for the same word
+([HQ service-boundaries](https://github.com/evocaslab/hq/blob/main/practices/service-boundaries.md)). Nothing is split.
+
+| Word | Inside `auth` | In the calling app |
+| --- | --- | --- |
+| token | 256-bit opaque value (`token::Token`) of 64 lower-case hex characters; only its digest is stored | the session cookie, a one-time link or a pending login: the app decides which and how long it lives |
+| session | not a type: the library never keeps one | the app's signed-in state, its store and expiry |
+| factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
+| user | an opaque id passed in (the `webauthn` user handle) | the account row |
+| code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
+| claim | not used: the library parses text from clients (`Token::parse`, `email::normalize`) and reads no signed claims | the app's cookie or JWT claims, if any |

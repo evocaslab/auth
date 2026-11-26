@@ -1,0 +1,42 @@
+# The gate on every push to main, pull request and merge-queue group: `just q-check` (the same as local).
+# Runs on a GitHub-hosted runner only; the Rust toolchain comes from rust-toolchain.toml (rustup on the runner).
+# Actions are pinned by full commit SHA (Dependabot updates the pin and the version comment together).
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; runs on `main` and in the merge queue always finish.
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The gate diffs against origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: just,cargo-nextest,cargo-deny
+      - name: Install the Python tools
+        run: uv sync --all-packages --all-groups --locked
+      - name: Run the gate
+        run: uv run just q-check
+      # Fixers must not change anything in CI: a diff means someone skipped the hooks.
+      - name: No fixer changed a file
+        run: git diff --exit-code

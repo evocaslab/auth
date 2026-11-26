@@ -1,0 +1,24 @@
+# On a version tag (`just release <version> push`): create a GitHub release with generated notes. Consumers take the
+# library as a git dependency pinned to the tag, so nothing is built or uploaded; publishing to crates.io is the
+# maintainer's step.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
