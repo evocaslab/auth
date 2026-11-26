@@ -62,7 +62,7 @@ repos:
 
 -   repo: https://github.com/igorshubovych/markdownlint-cli
     # Structural checks only (rules in .markdownlint.yaml). Needs Node.js on PATH.
-    rev: v0.49.1
+    rev: v0.50.0
     hooks:
     -   id: markdownlint
 
