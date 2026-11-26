@@ -23,7 +23,7 @@ dev = [
     # [typing]-[END]
     #
     # [testing]-[BEGIN]
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
     # Run the full suite on all CPU cores (`just q-check`).
     "pytest-xdist>=3.8.0",
     # Coverage of the full suite (`just q-check`).
