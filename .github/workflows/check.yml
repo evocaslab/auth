@@ -19,7 +19,9 @@ concurrency:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # Private repo: the org's self-hosted runners when the repo variable RUNNER is set (["self-hosted","hq-ci"]),
+    # GitHub-hosted otherwise (HQ practices/github-actions-runners.md, rule 6).
+    runs-on: ${{ vars.RUNNER && fromJSON(vars.RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
