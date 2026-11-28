@@ -1,7 +1,11 @@
 # Decisions
 
 Decisions that are costly to reverse or easy to forget the reason for. One file per decision:
-`NNNN-<slug>.md` (next free number), with `# Title`, `Status` (proposed, accepted, superseded by NNNN),
-`Context` (what forced a choice), `Decision` (what we do), `Consequences` (what it costs and enables).
+`NNNN-<slug>.md` (next free number), with YAML front matter (`id` equal to the file name, `status`: proposed,
+accepted, rejected, deprecated or superseded with `superseded_by`, `date`, `reopen_when`), `# Title`, and the sections
+`Context` (what forced a choice), `Considered options` (a table of at least two), `Decision` (what we do),
+`Consequences` (what it costs and enables). `dossier check` validates the format.
 
-A decision is never edited away: a later one supersedes it and says so. Nothing here yet.
+A decision is never edited away: a later one supersedes it and says so.
+
+- [0001: WebAuthn: `webauthn_rp`, verify-only, behind a feature](0001-webauthn-webauthn-rp.md)
