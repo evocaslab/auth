@@ -1,6 +1,8 @@
 # auth
 
-evocaslab shared Rust library. Rules for libraries: HQ
+Building blocks for a web login with a mandatory second factor in Rust: Argon2id passwords, TOTP, opaque tokens,
+recovery codes, throttling, WebAuthn (passkeys and security keys) and the policy for adding and removing factors. No framework, no storage, no
+clock: your app supplies them. Part of [evocaslab](https://github.com/evocaslab); rules for its shared libraries: HQ
 [shared-libraries](https://github.com/evocaslab/hq/blob/main/practices/shared-libraries.md).
 
 ## Install

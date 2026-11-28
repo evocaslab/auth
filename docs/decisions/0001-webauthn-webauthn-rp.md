@@ -1,6 +1,11 @@
-# WebAuthn: `webauthn_rp`, verify-only, behind a feature
+---
+id: 0001-webauthn-webauthn-rp
+status: accepted
+date: 2026-11-02
+reopen_when: webauthn_rp stops being maintained, a consumer needs device attestation, or webauthn-rs builds without OpenSSL under a licence deny.toml allows
+---
 
-Status: accepted (2026-11-02)
+# 0001: WebAuthn: `webauthn_rp`, verify-only, behind a feature
 
 ## Context
 
@@ -16,7 +21,7 @@ and [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authenticati
 (offer more than one factor and recovery, rate-limit the second step, never let a recovery path be weaker than the
 factor it replaces).
 
-Candidates:
+## Considered options
 
 | Crate | Licence | Notes |
 | --- | --- | --- |
