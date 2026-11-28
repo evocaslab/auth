@@ -46,7 +46,7 @@ pedantic = { level = "deny", priority = -1 }
 tempfile = "3.27.0"
 # Software authenticator for the WebAuthn ceremony tests (signing side only).
 p256 = { version = "0.13", features = ["ecdsa"] }
-base64 = "0.22"
+base64 = "0.23"
 
 # The example uses the optional module.
 [[example]]
