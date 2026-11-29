@@ -21,6 +21,7 @@ it; `tests/practices.rs` asserts the rule behind it.
 | 13 | ask a signed-in user to prove it again before a sensitive action | changing a password or a factor needs a fresh password, code or passkey | `step_up` |
 | 14 | check the WebAuthn and secrets settings at startup | a wrong RP id or a missing key shows in one log line, not when a user first enrols | `readiness` |
 | 15 | normalise an e-mail address once at the edge | `Anna@Пример.рф` and its punycode form are one account, and a malformed address is refused | `email` |
+| 16 | send a one-time link to verify an address, start a reset, accept an invite or sign in without the password | a mail scanner cannot spend it, a link for one purpose fails for another, a sign-in link works only in the browser that asked (or by its code there), and the second factor is still asked | `email_link` |
 
 Out of scope: storage, HTTP routes, sessions middleware, sending mail, and federation (OAuth, OIDC, SAML). The app
 builds those on top; [examples/](../examples) shows a login and a second-factor flow.
