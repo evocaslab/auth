@@ -574,6 +574,7 @@ fn expected_link_outcome(p: Purpose, s: LinkState) -> LinkOutcome {
         Purpose::VerifyEmail => Next::AddressConfirmed,
         Purpose::Invite => Next::InviteAccepted,
         Purpose::Reset => Next::RecoveryStarted,
+        Purpose::RevokeAll => Next::AllSessionsRevoked,
         _ => Next::FirstFactorPassed,
     };
     match s {
@@ -687,6 +688,7 @@ fn email_link_lifetimes_and_expiry_edge() {
         (Purpose::Reset, 30),
         (Purpose::VerifyEmail, 24 * 60),
         (Purpose::Invite, 24 * 60),
+        (Purpose::RevokeAll, 24 * 60),
     ] {
         let issued = issue(purpose, at(1_000));
         assert_eq!(
@@ -707,5 +709,88 @@ fn email_link_lifetimes_and_expiry_edge() {
             check(&issued.stored, &link, issued.stored.expires_at),
             LinkOutcome::Refused(Why::Expired)
         );
+    }
+}
+
+// --- known devices ------------------------------------------------------------------------------
+
+use auth::device::{self, Attempt, FORGET_AFTER, KnownDevice, Seen};
+
+/// The cookie a browser sends, for the `classify` table.
+#[derive(Clone, Debug)]
+enum Cookie {
+    /// The cookie of a device this user signed in from yesterday.
+    Own,
+    /// The same cookie, last seen exactly `FORGET_AFTER` ago (forgotten).
+    OwnForgotten,
+    /// The same cookie, last seen one second short of `FORGET_AFTER` ago (still known).
+    OwnAlmostForgotten,
+    /// A well-formed cookie of another user's device.
+    Stranger,
+    /// No cookie.
+    Absent,
+    /// A malformed value (upper case, short, empty).
+    Malformed(String),
+}
+
+#[test]
+fn device_classify_table() {
+    let now = at(1_900_000_000);
+    let own = device::issue(at(1_800_000_000));
+    let stranger = device::issue(at(1_800_000_000));
+    let row = |last_seen| KnownDevice {
+        last_seen,
+        ..own.known.clone()
+    };
+    let other_row = device::issue(at(1_800_000_000)).known;
+    for (cookie, want) in [
+        (Cookie::Own, Seen::Known),
+        (Cookie::OwnForgotten, Seen::New),
+        (Cookie::OwnAlmostForgotten, Seen::Known),
+        (Cookie::Stranger, Seen::New),
+        (Cookie::Absent, Seen::Missing),
+        (
+            Cookie::Malformed(own.cookie.expose().to_uppercase()),
+            Seen::Missing,
+        ),
+        (Cookie::Malformed("abc".to_owned()), Seen::Missing),
+        (Cookie::Malformed(String::new()), Seen::Missing),
+    ] {
+        let last_seen = match cookie {
+            Cookie::OwnForgotten => now - FORGET_AFTER,
+            Cookie::OwnAlmostForgotten => now - FORGET_AFTER + Duration::seconds(1),
+            _ => now - Duration::days(1),
+        };
+        // The user's row sits among others, first and last, so the position does not matter.
+        let rows = [other_row.clone(), row(last_seen), other_row.clone()];
+        let received = match &cookie {
+            Cookie::Own | Cookie::OwnForgotten | Cookie::OwnAlmostForgotten => {
+                Some(own.cookie.expose())
+            }
+            Cookie::Stranger => Some(stranger.cookie.expose()),
+            Cookie::Absent => None,
+            Cookie::Malformed(text) => Some(text.as_str()),
+        };
+        assert_eq!(device::classify(&rows, received, now), want, "{cookie:?}");
+    }
+    // A user with no known device: every cookie is new or missing.
+    assert_eq!(
+        device::classify(&[], Some(own.cookie.expose()), now),
+        Seen::New
+    );
+    assert_eq!(device::classify(&[], None, now), Seen::Missing);
+}
+
+#[test]
+fn device_alert_table() {
+    for (attempt, seen, want) in [
+        (Attempt::Succeeded, Seen::Known, false),
+        (Attempt::Succeeded, Seen::New, true),
+        (Attempt::Succeeded, Seen::Missing, true),
+        (Attempt::Failed, Seen::Known, false),
+        (Attempt::Failed, Seen::New, false),
+        (Attempt::Failed, Seen::Missing, false),
+    ] {
+        assert_eq!(device::alert(attempt, seen), want, "{attempt:?} {seen:?}");
     }
 }
