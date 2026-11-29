@@ -794,3 +794,177 @@ fn device_alert_table() {
         assert_eq!(device::alert(attempt, seen), want, "{attempt:?} {seen:?}");
     }
 }
+
+// --- mail content ----------------------------------------------------------------------------------
+
+mod mail_content {
+    use super::at;
+    use auth::email_link::{Purpose, issue};
+    use auth::mail::{Context, LinkUrl, Locale, MAX_SUBJECT_CHARS, MailKind, render};
+
+    const BASE: &str = "https://app.example.com";
+
+    #[test]
+    fn every_kind_renders_both_parts_with_one_link_and_the_token_only_in_the_fragment() {
+        for kind in MailKind::ALL {
+            let issued = issue(kind.purpose(), at(1_800_000_000));
+            let token = issued.token.expose();
+            let link = LinkUrl::new(BASE, "/auth/link", &issued.token).expect("valid link");
+            let context = Context {
+                locale: Locale::En,
+                app_name: "Example",
+                to: "ada@example.com",
+                link: &link,
+                code: issued.code.as_ref(),
+                detail: Some("Firefox on Linux, 2026-11-29 14:02 UTC"),
+            };
+            let mail = render(kind, &context).expect("renders");
+
+            assert!(!mail.subject.is_empty(), "{kind:?}");
+            assert!(
+                mail.subject.chars().count() <= MAX_SUBJECT_CHARS,
+                "{kind:?}"
+            );
+            assert!(!mail.subject.contains(token), "{kind:?}");
+            assert!(!mail.text.is_empty() && !mail.html.is_empty(), "{kind:?}");
+
+            let fragment = format!("#token={token}");
+            assert_eq!(
+                mail.text.matches("https://").count(),
+                1,
+                "{kind:?}: one link in text"
+            );
+            assert_eq!(mail.text.matches(token).count(), 1, "{kind:?}");
+            assert!(mail.text.contains(&fragment), "{kind:?}");
+            assert_eq!(mail.html.matches("<a ").count(), 1, "{kind:?}: one button");
+            assert_eq!(
+                mail.html.matches("https://").count(),
+                1,
+                "{kind:?}: one link in HTML"
+            );
+            assert_eq!(mail.html.matches(token).count(), 1, "{kind:?}");
+            assert!(mail.html.contains(&fragment), "{kind:?}");
+
+            assert!(
+                mail.text.contains("sent to ada@example.com"),
+                "{kind:?}: footer"
+            );
+            assert!(
+                mail.html.contains("sent to ada@example.com"),
+                "{kind:?}: footer"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sign_in_mail_carries_the_code_and_where_to_type_it() {
+        let issued = issue(Purpose::SignIn, at(1_800_000_000));
+        let link = LinkUrl::new(BASE, "auth/link", &issued.token).expect("valid link");
+        let code = issued.code.as_ref().expect("a sign-in link has a code");
+        let context = Context {
+            locale: Locale::En,
+            app_name: "Example",
+            to: "ada@example.com",
+            link: &link,
+            code: Some(code),
+            detail: None,
+        };
+        let mail = render(MailKind::SignIn, &context).expect("renders");
+        for part in [&mail.text, &mail.html] {
+            assert!(part.contains(code.expose()));
+            assert!(part.contains("type it on the device where you asked"));
+        }
+        assert!(
+            !mail.subject.contains(code.expose()),
+            "no code in the subject"
+        );
+        assert!(
+            render(
+                MailKind::SignIn,
+                &Context {
+                    code: None,
+                    ..context
+                }
+            )
+            .is_err(),
+            "a sign-in mail without its code is refused"
+        );
+    }
+
+    #[test]
+    fn names_are_escaped_and_kept_on_one_line() {
+        let issued = issue(Purpose::Invite, at(1_800_000_000));
+        let link = LinkUrl::new(BASE, "/invite", &issued.token).expect("valid link");
+        let context = Context {
+            locale: Locale::En,
+            app_name: "Evil\r\nBcc: x@example.com <b>",
+            to: "ada@example.com",
+            link: &link,
+            code: None,
+            detail: Some("<script>alert(1)</script> & co"),
+        };
+        let mail = render(MailKind::Invite, &context).expect("renders");
+        assert!(!mail.subject.contains(['\r', '\n']));
+        assert!(!mail.html.contains("<script>") && !mail.html.contains("<b>"));
+        assert!(
+            mail.html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")
+        );
+    }
+
+    #[test]
+    fn a_long_app_name_is_clipped_to_the_subject_limit() {
+        let issued = issue(Purpose::VerifyEmail, at(1_800_000_000));
+        let link = LinkUrl::new(BASE, "/verify", &issued.token).expect("valid link");
+        let name = "N".repeat(200);
+        let context = Context {
+            locale: Locale::En,
+            app_name: &name,
+            to: "ada@example.com",
+            link: &link,
+            code: None,
+            detail: None,
+        };
+        let mail = render(MailKind::VerifyEmail, &context).expect("renders");
+        assert_eq!(mail.subject.chars().count(), MAX_SUBJECT_CHARS);
+    }
+
+    #[test]
+    fn link_urls_need_https_and_a_plain_base() {
+        let token = auth::token::Token::generate();
+        for (base, route, ok) in [
+            ("https://app.example.com", "/a", true),
+            ("https://app.example.com/", "a", true),
+            ("https://app.example.com/base/", "/a/b", true),
+            ("http://localhost:8080", "/a", true),
+            ("http://127.0.0.1", "/a", true),
+            ("http://app.example.com", "/a", false),
+            ("http://localhost.evil.com", "/a", false),
+            ("ftp://app.example.com", "/a", false),
+            ("https://", "/a", false),
+            ("https:///a", "/a", false),
+            ("app.example.com", "/a", false),
+            ("https://app.example.com?x=1", "/a", false),
+            ("https://app.example.com#f", "/a", false),
+            ("https://app.example.com", "/a?x=1", false),
+            ("https://app.example.com", "/a b", false),
+            ("https://app.example.com", "/a\"onclick=", false),
+            ("https://app.example.com", "/<a>", false),
+        ] {
+            let link = LinkUrl::new(base, route, &token);
+            assert_eq!(link.is_ok(), ok, "{base} {route}");
+            if let Ok(link) = link {
+                let text = link.expose();
+                let (_, after_scheme) = text.split_once("://").expect("a scheme");
+                assert!(
+                    !after_scheme.contains("//"),
+                    "{text}: one slash between base and route"
+                );
+                assert!(
+                    text.ends_with(&format!("#token={}", token.expose())),
+                    "{text}"
+                );
+            }
+        }
+    }
+}

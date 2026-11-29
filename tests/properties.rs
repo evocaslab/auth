@@ -242,3 +242,21 @@ fn totp_check_never_panics_on_arbitrary_codes_and_accepts_its_own() {
         );
     }
 }
+
+#[test]
+fn link_url_never_panics_and_keeps_the_token_in_the_fragment_only() {
+    let token = token::Token::generate();
+    each_case(|seed, rng| {
+        let base = format!("https://{}", rng.text(30));
+        let route = rng.text(30);
+        if let Ok(link) = auth::mail::LinkUrl::new(&base, &route, &token) {
+            let text = link.expose();
+            let (target, fragment) = text.split_once('#').expect("a fragment");
+            assert!(
+                !target.contains(token.expose()),
+                "seed {seed}: {base:?} {route:?}"
+            );
+            assert_eq!(fragment, format!("token={}", token.expose()), "seed {seed}");
+        }
+    });
+}
