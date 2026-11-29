@@ -156,6 +156,9 @@ pub enum Login {
     /// A user-verified passkey assertion (`webauthn::RelyingParty::finish_passwordless`): possession
     /// and verification, both factors at once.
     Passkey,
+    /// An accepted sign-in link (`email_link::Next::FirstFactorPassed`): it replaces the password
+    /// step only, so the second factor is decided exactly as after a password.
+    EmailLink,
 }
 
 /// The decision after a correct password.
@@ -190,7 +193,8 @@ pub fn decide(policy: Policy, account: &Account, now: OffsetDateTime) -> Decisio
     }
 }
 
-/// The decision after the first login step. [`Login::Password`] is [`decide`]; [`Login::Passkey`]
+/// The decision after the first login step. [`Login::Password`] and [`Login::EmailLink`] are
+/// [`decide`]; [`Login::Passkey`]
 /// never asks for a second factor (the assertion was user verified) and proceeds only for an account
 /// that turned passwordless on, else it is [`Decision::PasswordlessOff`].
 #[must_use]
@@ -201,7 +205,7 @@ pub fn decide_login(
     now: OffsetDateTime,
 ) -> Decision {
     match login {
-        Login::Password => decide(policy, account, now),
+        Login::Password | Login::EmailLink => decide(policy, account, now),
         Login::Passkey if account.enrolled.passwordless => Decision::Proceed,
         Login::Passkey => Decision::PasswordlessOff,
     }
