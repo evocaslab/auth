@@ -23,5 +23,7 @@ it; `tests/practices.rs` asserts the rule behind it.
 | 15 | normalise an e-mail address once at the edge | `Anna@Пример.рф` and its punycode form are one account, and a malformed address is refused | `email` |
 | 16 | send a one-time link to verify an address, start a reset, accept an invite or sign in without the password | a mail scanner cannot spend it, a link for one purpose fails for another, a sign-in link works only in the browser that asked (or by its code there), and the second factor is still asked | `email_link` |
 
-Out of scope: storage, HTTP routes, sessions middleware, sending mail, and federation (OAuth, OIDC, SAML). The app
-builds those on top; [examples/](../examples) shows a login and a second-factor flow.
+| 17 | sign a user in through Google or another OIDC provider once the app verified the ID token | the provider user is (`iss`, `sub`), an address that already has an account is refused instead of linked, a link needs a fresh step-up, the last way in cannot be unlinked, and the provider's MFA counts only from an issuer the app trusts | `federation` |
+
+Out of scope: storage, HTTP routes, sessions middleware, sending mail, and the federation protocols (the OAuth and OIDC
+flow and ID token checks, until the planned `oidc` feature; SAML). The app builds those on top; [examples/](../examples) shows a login and a second-factor flow.
