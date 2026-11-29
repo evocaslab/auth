@@ -157,7 +157,8 @@ pub enum Login {
     /// and verification, both factors at once.
     Passkey,
     /// An accepted sign-in link (`email_link::Next::FirstFactorPassed`): it replaces the password
-    /// step only, so the second factor is decided exactly as after a password.
+    /// step only, so the second factor is decided exactly as after a password. Offer such links only
+    /// when [`may_offer_email_sign_in`] holds.
     EmailLink,
 }
 
@@ -209,6 +210,14 @@ pub fn decide_login(
         Login::Passkey if account.enrolled.passwordless => Decision::Proceed,
         Login::Passkey => Decision::PasswordlessOff,
     }
+}
+
+/// Whether the app may offer e-mail sign-in links ([`Login::EmailLink`]): only under
+/// [`Policy::Required`], so a second factor always follows the link and the mailbox alone is never
+/// the account (`docs/design/login-methods.md`, "Verdict per use").
+#[must_use]
+pub const fn may_offer_email_sign_in(policy: Policy) -> bool {
+    matches!(policy, Policy::Required { .. })
 }
 
 /// Whether removing one `factor` is allowed. Under `Required` the last primary factor stays; a

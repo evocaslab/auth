@@ -739,7 +739,9 @@ mod email_links {
     use super::t0;
     use auth::email_link::{Next, Outcome, Purpose, Received, Refusal, check, issue};
     use auth::password::{Hasher, Params};
-    use auth::second_factor::{Account, Decision, Enrolled, Login, Policy, decide, decide_login};
+    use auth::second_factor::{
+        Account, Decision, Enrolled, Login, Policy, decide, decide_login, may_offer_email_sign_in,
+    };
     use auth::step_up::{self, Credentials, Proof, StepUp};
     use time::Duration;
 
@@ -834,6 +836,38 @@ mod email_links {
                     "{issued_for:?} on {route:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn sign_in_links_are_offered_only_under_a_required_second_factor() {
+        assert!(!may_offer_email_sign_in(Policy::Off));
+        assert!(!may_offer_email_sign_in(Policy::Optional));
+        assert!(may_offer_email_sign_in(Policy::Required {
+            since: t0(),
+            grace: Duration::days(7),
+        }));
+    }
+
+    #[test]
+    fn the_right_code_without_the_binding_is_refused() {
+        let issued = issue(Purpose::SignIn, t0());
+        let stranger = issue(Purpose::SignIn, t0());
+        let code = issued.code.as_ref().unwrap().expose();
+        for binding in [
+            None,
+            stranger.binding.as_ref().map(auth::token::Token::expose),
+        ] {
+            let typed = Received::Code {
+                purpose: Purpose::SignIn,
+                binding,
+                code,
+            };
+            assert_eq!(
+                check(&issued.stored, &typed, t0()),
+                Outcome::Refused(Refusal::WrongBinding),
+                "{binding:?}"
+            );
         }
     }
 

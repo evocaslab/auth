@@ -17,7 +17,10 @@ Closes `B-261129-email-link-module` (rank 2 of [docs/design/login-methods.md](..
     fragment, `Referrer-Policy: no-referrer`, one answer for known and unknown addresses, host from the configured
     public URL.
 - `second_factor::Login::EmailLink`: `decide_login` treats it as the password step (the enum is `#[non_exhaustive]`,
-  so not breaking).
+  so not breaking). `second_factor::may_offer_email_sign_in(policy)`: only under `Required` (design note verdict).
+- Review fixes (an Opus review): the module docs make the app reserve a code attempt with a conditional `UPDATE`
+  before `check` (a read-check-write would let parallel guesses pass the limit of five); `issue` fails closed
+  (born expired) instead of panicking past the last date; tests for the right code without the binding.
 - README module table, `src/lib.rs` table, ARCHITECTURE (codemap, context map: `sessions`, invariant, Vocabulary
   "e-mail link"), `docs/use-cases.md` row 16, CHANGELOG.
 
