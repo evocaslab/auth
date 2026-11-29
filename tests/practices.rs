@@ -1356,3 +1356,52 @@ mod federation {
         }
     }
 }
+
+// --- mail content --------------------------------------------------------------------------------
+// The per-kind content table is in `tests/policy_tables.rs`.
+
+mod mail_content {
+    //! Practice: a link token never reaches a log. A mail's link and rendered content print the
+    //! subject and the redacted link only; the token is in the fragment, never the path.
+    use super::t0;
+    use auth::email_link::issue;
+    use auth::mail::{Context, LinkUrl, Locale, MailKind, render};
+
+    /// Random tokens per kind.
+    const CASES: usize = 200;
+
+    #[test]
+    fn debug_and_display_of_a_link_and_a_mail_never_show_the_token() {
+        for kind in MailKind::ALL {
+            for _ in 0..CASES {
+                let issued = issue(kind.purpose(), t0());
+                let token = issued.token.expose();
+                let link = LinkUrl::new("https://app.example.com", "/auth/link", &issued.token)
+                    .expect("link");
+                let context = Context {
+                    locale: Locale::En,
+                    app_name: "Example",
+                    to: "ada@example.com",
+                    link: &link,
+                    code: issued.code.as_ref(),
+                    detail: None,
+                };
+                let mail = render(kind, &context).expect("renders");
+                assert!(mail.text.contains(token), "{kind:?}: the body has the link");
+                for shown in [
+                    format!("{link:?}"),
+                    format!("{link}"),
+                    format!("{mail:?}"),
+                    format!("{mail}"),
+                    format!("{context:?}"),
+                ] {
+                    assert!(!shown.contains(token), "{kind:?}: {shown}");
+                    if let Some(code) = &issued.code {
+                        assert!(!shown.contains(code.expose()), "{kind:?}: {shown}");
+                    }
+                }
+                assert!(format!("{link}").ends_with("#token=<redacted>"));
+            }
+        }
+    }
+}
