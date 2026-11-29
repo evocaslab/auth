@@ -3,7 +3,7 @@
 //! every consumer: CHANGELOG entry.
 
 use auth::email;
-use auth::password::{Hasher, MAX_PASSWORD_LEN, Params, Policy};
+use auth::password::{Hasher, MAX_PASSWORD_LEN, Params, Policy, pwned};
 use auth::recovery::{self, CODE_COUNT};
 use auth::secret::{Key, OVERHEAD};
 use auth::throttle::{LockoutPolicy, PendingStore, Throttle};
@@ -172,6 +172,20 @@ fn policy_follows_nist() {
             .check("fifteen chars!!!", "ali")
             .is_ok()
     );
+}
+
+#[test]
+fn only_the_five_character_prefix_leaves_a_breach_query() {
+    // SHA-1("password") = 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8; the API sees "5BAA6" only.
+    let query = pwned::Query::new("password");
+    assert_eq!(query.prefix(), "5BAA6");
+    assert_eq!(query.prefix().len(), pwned::PREFIX_LEN);
+    let shown = format!("{query:?}");
+    assert!(
+        !shown.contains("1E4C9B93F3F0682250B6CF8331B7EE68FD8"),
+        "Debug hides the suffix"
+    );
+    assert!(!shown.contains("password"), "and the password");
 }
 
 // --- TOTP --------------------------------------------------------------------------------------
