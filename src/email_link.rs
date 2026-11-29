@@ -1,5 +1,5 @@
-//! One-time e-mail links: verify an address, start a recovery, accept an invite, or sign in instead
-//! of the password. The rules of `docs/design/login-methods.md` ("E-mail one-time link") as code;
+//! One-time e-mail links: verify an address, start a recovery, accept an invite, sign in instead
+//! of the password, or end every session from a new-device alert ("this was not me"). The rules of `docs/design/login-methods.md` ("E-mail one-time link") as code;
 //! the app stores the row, sends the mail and serves the routes.
 //!
 //! A link names one [`Purpose`]; [`issue`] gives the token for the mail and the row to store
@@ -104,25 +104,35 @@ pub enum Purpose {
     SignIn,
     /// Accept an invitation sent to this address.
     Invite,
+    /// "This was not me" from a new-device alert ([`crate::device`]): end every session of the
+    /// account and ask for a new password.
+    RevokeAll,
 }
 
 impl Purpose {
     /// Every purpose.
-    pub const ALL: [Self; 4] = [Self::VerifyEmail, Self::Reset, Self::SignIn, Self::Invite];
+    pub const ALL: [Self; 5] = [
+        Self::VerifyEmail,
+        Self::Reset,
+        Self::SignIn,
+        Self::Invite,
+        Self::RevokeAll,
+    ];
 
-    /// The default lifetime: sign-in 15 min, reset 30 min, verify and invite 24 h (NIST's ceiling
-    /// for a mailed recovery code). An app may shorten [`Stored::expires_at`] after [`issue`].
+    /// The default lifetime: sign-in 15 min, reset 30 min, verify, invite and revoke-all 24 h
+    /// (NIST's ceiling for a mailed recovery code). An app may shorten [`Stored::expires_at`] after
+    /// [`issue`].
     #[must_use]
     pub const fn lifetime(self) -> Duration {
         match self {
             Self::SignIn => Duration::minutes(15),
             Self::Reset => Duration::minutes(30),
-            Self::VerifyEmail | Self::Invite => Duration::hours(24),
+            Self::VerifyEmail | Self::Invite | Self::RevokeAll => Duration::hours(24),
         }
     }
 
     /// A stable lower-case name for a database column: `verify_email`, `reset`, `sign_in`,
-    /// `invite`.
+    /// `invite`, `revoke_all`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -130,6 +140,7 @@ impl Purpose {
             Self::Reset => "reset",
             Self::SignIn => "sign_in",
             Self::Invite => "invite",
+            Self::RevokeAll => "revoke_all",
         }
     }
 
@@ -287,6 +298,9 @@ pub enum Next {
     /// [`Purpose::SignIn`]: the password step is passed, nothing more. Run
     /// `second_factor::decide_login(Login::EmailLink, ..)` as after a password.
     FirstFactorPassed,
+    /// [`Purpose::RevokeAll`]: end every session of the account (this browser's too), require a
+    /// new password at the next sign-in, and alert the user that it was done.
+    AllSessionsRevoked,
 }
 
 /// Why a link was refused. Fit for a log; show the user one generic message except for
@@ -339,6 +353,7 @@ pub fn check(stored: &Stored, received: &Received<'_>, now: OffsetDateTime) -> O
             Purpose::Invite => Next::InviteAccepted,
             Purpose::Reset => Next::RecoveryStarted,
             Purpose::SignIn => Next::FirstFactorPassed,
+            Purpose::RevokeAll => Next::AllSessionsRevoked,
         }),
     }
 }

@@ -922,6 +922,87 @@ mod email_links {
     }
 }
 
+// --- new-device alert ----------------------------------------------------------------------------
+// The full `classify` and `alert` tables are in `tests/policy_tables.rs`.
+
+mod new_device_alert {
+    //! Practice: the user is told about a successful sign-in from a browser they never used, never
+    //! about a failed one (no alert flood from guessing); the "this was not me" link is a one-time
+    //! e-mail link like the others and ends every session.
+    use super::t0;
+    use auth::device::{self, Attempt, Seen};
+    use auth::email_link::{Next, Outcome, Purpose, Received, Refusal, check, issue};
+    use time::Duration;
+
+    #[test]
+    fn a_failed_sign_in_never_alerts() {
+        let known = device::issue(t0());
+        let rows = [known.known.clone()];
+        let stranger = device::issue(t0());
+        for received in [
+            Some(known.cookie.expose()),
+            Some(stranger.cookie.expose()),
+            Some("not-a-cookie"),
+            None,
+        ] {
+            let seen = device::classify(&rows, received, t0());
+            assert!(!device::alert(Attempt::Failed, seen), "{received:?}");
+        }
+    }
+
+    #[test]
+    fn a_successful_sign_in_from_a_new_or_cookie_less_browser_alerts() {
+        let known = device::issue(t0());
+        let rows = [known.known.clone()];
+        let stranger = device::issue(t0());
+        let seen = |cookie| device::classify(&rows, cookie, t0());
+        assert!(!device::alert(
+            Attempt::Succeeded,
+            seen(Some(known.cookie.expose()))
+        ));
+        assert_eq!(seen(Some(stranger.cookie.expose())), Seen::New);
+        assert!(device::alert(
+            Attempt::Succeeded,
+            seen(Some(stranger.cookie.expose()))
+        ));
+        assert!(device::alert(Attempt::Succeeded, seen(None)));
+    }
+
+    #[test]
+    fn the_device_row_holds_no_cookie_and_debug_hides_it() {
+        let issued = device::issue(t0());
+        let cookie = issued.cookie.expose();
+        assert!(!format!("{:?}", issued.known).contains(cookie));
+        assert!(!format!("{issued:?}").contains(cookie));
+    }
+
+    #[test]
+    fn this_was_not_me_is_a_single_use_link_that_ends_every_session() {
+        let issued = issue(Purpose::RevokeAll, t0());
+        let received = Received::Link {
+            purpose: Purpose::RevokeAll,
+            token: issued.token.expose(),
+            binding: None,
+        };
+        // Not bound to a browser: the alert is read wherever the mail is opened.
+        assert!(issued.binding.is_none() && issued.code.is_none());
+        assert_eq!(
+            check(&issued.stored, &received, t0()),
+            Outcome::Accepted(Next::AllSessionsRevoked)
+        );
+        let mut spent = issued.stored.clone();
+        spent.spent = true;
+        assert_eq!(
+            check(&spent, &received, t0()),
+            Outcome::Refused(Refusal::Spent)
+        );
+        assert_eq!(
+            check(&issued.stored, &received, t0() + Duration::hours(24)),
+            Outcome::Refused(Refusal::Expired)
+        );
+    }
+}
+
 // --- second factor policy ----------------------------------------------------------------------
 // The ceremony practices of the `webauthn` module (single use, counter must grow, origin, user binding) are
 // asserted against a software authenticator in `tests/webauthn.rs`.
