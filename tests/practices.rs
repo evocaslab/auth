@@ -730,6 +730,164 @@ fn length_limits_are_exact() {
     );
 }
 
+// --- e-mail links ------------------------------------------------------------------------------
+// The full purpose x state table is in `tests/policy_tables.rs`.
+
+mod email_links {
+    //! Practice: an e-mail link proves "someone reads this mailbox now", nothing more. A sign-in link
+    //! replaces the password step only and is bound to the asking browser; a link serves one purpose.
+    use super::t0;
+    use auth::email_link::{Next, Outcome, Purpose, Received, Refusal, check, issue};
+    use auth::password::{Hasher, Params};
+    use auth::second_factor::{Account, Decision, Enrolled, Login, Policy, decide, decide_login};
+    use auth::step_up::{self, Credentials, Proof, StepUp};
+    use time::Duration;
+
+    fn accepted_sign_in() -> Next {
+        let issued = issue(Purpose::SignIn, t0());
+        let received = Received::Link {
+            purpose: Purpose::SignIn,
+            token: issued.token.expose(),
+            binding: issued.binding.as_ref().map(auth::token::Token::expose),
+        };
+        let Outcome::Accepted(next) = check(&issued.stored, &received, t0()) else {
+            panic!("own sign-in link refused");
+        };
+        next
+    }
+
+    #[test]
+    fn a_sign_in_link_is_a_first_factor_and_the_second_factor_is_still_decided() {
+        assert_eq!(accepted_sign_in(), Next::FirstFactorPassed);
+        let required = Policy::Required {
+            since: t0(),
+            grace: Duration::ZERO,
+        };
+        let enrolled = [
+            Enrolled::default(),
+            Enrolled {
+                totp: true,
+                ..Enrolled::default()
+            },
+            // Passwordless on: a passkey login skips the second step, a link never does.
+            Enrolled {
+                webauthn: 2,
+                passkeys: 2,
+                passwordless: true,
+                ..Enrolled::default()
+            },
+        ];
+        for policy in [Policy::Off, Policy::Optional, required] {
+            for e in enrolled {
+                let account = Account {
+                    created_at: t0(),
+                    enrolled: e,
+                };
+                let after_link = decide_login(Login::EmailLink, policy, &account, t0());
+                assert_eq!(
+                    after_link,
+                    decide(policy, &account, t0()),
+                    "{policy:?} {e:?}"
+                );
+                if e.has_primary() {
+                    assert!(matches!(after_link, Decision::Challenge(_)), "{e:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_never_satisfies_a_step_up() {
+        // An account that has only its mailbox has no step-up method at all...
+        let hasher = Hasher::new(Params::cheap()).unwrap();
+        let mailbox_only = Credentials {
+            hasher: &hasher,
+            password_hash: None,
+            totp: None,
+            totp_last_step: None,
+        };
+        let step_up = StepUp::new(Duration::minutes(5));
+        assert_eq!(step_up.available(&mailbox_only, false), Vec::new());
+        // ...and the link's token offered as a proof is refused. There is no `Proof` for a link and no
+        // conversion from `Next` (a `compile_fail` doctest in `email_link` pins that).
+        let issued = issue(Purpose::SignIn, t0());
+        let outcome = step_up.check(&Proof::Password(issued.token.expose()), &mailbox_only, t0());
+        assert!(
+            matches!(outcome, step_up::Outcome::Refused(_)),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_for_one_purpose_is_refused_for_every_other() {
+        for issued_for in Purpose::ALL {
+            let issued = issue(issued_for, t0());
+            for route in Purpose::ALL.into_iter().filter(|p| *p != issued_for) {
+                let received = Received::Link {
+                    purpose: route,
+                    token: issued.token.expose(),
+                    binding: issued.binding.as_ref().map(auth::token::Token::expose),
+                };
+                assert_eq!(
+                    check(&issued.stored, &received, t0()),
+                    Outcome::Refused(Refusal::WrongPurpose),
+                    "{issued_for:?} on {route:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_in_link_requires_the_asking_browsers_binding() {
+        let issued = issue(Purpose::SignIn, t0());
+        let stranger = issue(Purpose::SignIn, t0());
+        assert!(issued.binding.is_some() && issued.stored.binding_digest.is_some());
+        for binding in [
+            None,
+            stranger.binding.as_ref().map(auth::token::Token::expose),
+            Some("not-a-token"),
+        ] {
+            let received = Received::Link {
+                purpose: Purpose::SignIn,
+                token: issued.token.expose(),
+                binding,
+            };
+            assert_eq!(
+                check(&issued.stored, &received, t0()),
+                Outcome::Refused(Refusal::WrongBinding),
+                "{binding:?}"
+            );
+        }
+        // A row that lost its binding digest is refused too, never accepted unbound.
+        let mut unbound = issued.stored.clone();
+        unbound.binding_digest = None;
+        let received = Received::Link {
+            purpose: Purpose::SignIn,
+            token: issued.token.expose(),
+            binding: None,
+        };
+        assert_eq!(
+            check(&unbound, &received, t0()),
+            Outcome::Refused(Refusal::WrongBinding)
+        );
+    }
+
+    #[test]
+    fn the_stored_row_holds_no_secret_and_debug_hides_them() {
+        let issued = issue(Purpose::SignIn, t0());
+        let code = issued.code.as_ref().unwrap().expose().to_owned();
+        let row = format!("{:?}", issued.stored);
+        let shown = format!("{issued:?}");
+        for secret in [
+            issued.token.expose(),
+            issued.binding.as_ref().unwrap().expose(),
+            code.as_str(),
+        ] {
+            assert!(!row.contains(secret) && !shown.contains(secret));
+        }
+    }
+}
+
 // --- second factor policy ----------------------------------------------------------------------
 // The ceremony practices of the `webauthn` module (single use, counter must grow, origin, user binding) are
 // asserted against a software authenticator in `tests/webauthn.rs`.

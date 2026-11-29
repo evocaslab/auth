@@ -1,6 +1,6 @@
 # Second-factor states
 
-Reviewed against the code on 2026-11-12.
+Reviewed against the code on 2026-11-29.
 
 Question: what can the first login step lead to? `second_factor::decide` and `decide_login` map a `Login`
 (how the first step was proved) to a `Decision`. The diagram's states are the variants of `Login` and `Decision`;
@@ -10,9 +10,11 @@ Question: what can the first login step lead to? `second_factor::decide` and `de
 ```mermaid
 stateDiagram-v2
     accTitle: First login step and its decision
-    accDescr: A password login ends in Challenge when a primary factor is enrolled. Without one, policy Off or Optional proceeds, and policy Required gives EnrolSoon before the deadline and EnrolNow after it. A passkey login proceeds when passwordless is on, else PasswordlessOff.
+    accDescr: A password login ends in Challenge when a primary factor is enrolled. Without one, policy Off or Optional proceeds, and policy Required gives EnrolSoon before the deadline and EnrolNow after it. A passkey login proceeds when passwordless is on, else PasswordlessOff. An e-mail sign-in link is decided exactly as a password login.
     [*] --> Password: Login::Password
     [*] --> Passkey: Login::Passkey
+    [*] --> EmailLink: Login::EmailLink
+    EmailLink --> Password: decided exactly as a password
     Password --> Challenge: a primary factor is enrolled
     Password --> Proceed: none enrolled, policy Off or Optional
     Password --> EnrolSoon: none enrolled, policy Required, now before deadline

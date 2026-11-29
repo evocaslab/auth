@@ -539,3 +539,173 @@ fn pending_store_transition_table() {
         store.fail(hostile);
     }
 }
+
+// --- e-mail links: purpose x state -------------------------------------------------------------
+
+/// The link's state before the check.
+#[derive(Clone, Copy, Debug)]
+enum LinkState {
+    Fresh,
+    Expired,
+    Spent,
+    /// Received on a route of another purpose.
+    WrongPurpose,
+    /// The link opened in a browser without the binding cookie.
+    OtherDevice,
+    /// The right code typed in the asking browser (the link itself was opened elsewhere).
+    RightCode,
+    /// Five wrong codes typed, then the right one.
+    FiveWrongCodes,
+}
+
+use auth::email_link::{
+    MAX_WRONG_CODES, Next, Outcome as LinkOutcome, Purpose, Received, Refusal as Why, Stored,
+    check, issue,
+};
+
+const LINK_ISSUED: i64 = 1_800_000_000;
+
+/// What the design note says for a link of `p` in state `s`. For a non-sign-in link the binding does
+/// not matter and there is no code.
+fn expected_link_outcome(p: Purpose, s: LinkState) -> LinkOutcome {
+    use LinkOutcome::{Accepted, Refused};
+    let signs_in = p == Purpose::SignIn;
+    let next = match p {
+        Purpose::VerifyEmail => Next::AddressConfirmed,
+        Purpose::Invite => Next::InviteAccepted,
+        Purpose::Reset => Next::RecoveryStarted,
+        _ => Next::FirstFactorPassed,
+    };
+    match s {
+        LinkState::Expired => Refused(Why::Expired),
+        LinkState::Spent => Refused(Why::Spent),
+        LinkState::WrongPurpose => Refused(Why::WrongPurpose),
+        LinkState::OtherDevice if signs_in => Refused(Why::WrongBinding),
+        LinkState::FiveWrongCodes if signs_in => Refused(Why::TooManyCodes),
+        LinkState::RightCode | LinkState::FiveWrongCodes if !signs_in => Refused(Why::NoCode),
+        LinkState::Fresh
+        | LinkState::OtherDevice
+        | LinkState::RightCode
+        | LinkState::FiveWrongCodes => Accepted(next),
+    }
+}
+
+/// Type five wrong codes (the right one with its last digit changed), counting each as the app does.
+fn type_five_wrong_codes(
+    stored: &mut Stored,
+    purpose: Purpose,
+    binding: Option<&str>,
+    code: &str,
+    now: OffsetDateTime,
+) {
+    let last = if code.ends_with('0') { '1' } else { '0' };
+    let wrong: String = code.chars().take(7).chain(std::iter::once(last)).collect();
+    for n in 1..=MAX_WRONG_CODES {
+        let typed = Received::Code {
+            purpose,
+            binding,
+            code: &wrong,
+        };
+        let outcome = check(stored, &typed, now);
+        if purpose == Purpose::SignIn {
+            let remaining = MAX_WRONG_CODES - n;
+            assert_eq!(
+                outcome,
+                LinkOutcome::Refused(Why::WrongCode { remaining }),
+                "wrong code {n}"
+            );
+            stored.wrong_codes += 1;
+        }
+    }
+}
+
+#[test]
+fn email_link_purpose_by_state_table() {
+    let states = [
+        LinkState::Fresh,
+        LinkState::Expired,
+        LinkState::Spent,
+        LinkState::WrongPurpose,
+        LinkState::OtherDevice,
+        LinkState::RightCode,
+        LinkState::FiveWrongCodes,
+    ];
+    for purpose in Purpose::ALL {
+        let other = Purpose::ALL
+            .into_iter()
+            .find(|q| *q != purpose)
+            .expect("several purposes");
+        for state in states {
+            let issued = issue(purpose, at(LINK_ISSUED));
+            let mut stored = issued.stored.clone();
+            let token = issued.token.expose();
+            let binding = issued.binding.as_ref().map(token::Token::expose);
+            let code = issued.code.as_ref().map_or("12345678", |c| c.expose());
+            let now = at(LINK_ISSUED + 60);
+            let link = |purpose, binding| Received::Link {
+                purpose,
+                token,
+                binding,
+            };
+            let by_code = Received::Code {
+                purpose,
+                binding,
+                code,
+            };
+            let got = match state {
+                LinkState::Fresh => check(&stored, &link(purpose, binding), now),
+                LinkState::Expired => check(&stored, &link(purpose, binding), stored.expires_at),
+                LinkState::Spent => {
+                    stored.spent = true;
+                    check(&stored, &link(purpose, binding), now)
+                }
+                LinkState::WrongPurpose => check(&stored, &link(other, binding), now),
+                LinkState::OtherDevice => check(&stored, &link(purpose, None), now),
+                LinkState::RightCode => check(&stored, &by_code, now),
+                LinkState::FiveWrongCodes => {
+                    type_five_wrong_codes(&mut stored, purpose, binding, code, now);
+                    if purpose == Purpose::SignIn {
+                        // The dead link is refused by its token too.
+                        assert_eq!(
+                            check(&stored, &link(purpose, binding), now),
+                            LinkOutcome::Refused(Why::TooManyCodes)
+                        );
+                    }
+                    check(&stored, &by_code, now)
+                }
+            };
+            let want = expected_link_outcome(purpose, state);
+            assert_eq!(got, want, "{purpose:?} {state:?}");
+        }
+    }
+}
+
+#[test]
+fn email_link_lifetimes_and_expiry_edge() {
+    for (purpose, minutes) in [
+        (Purpose::SignIn, 15),
+        (Purpose::Reset, 30),
+        (Purpose::VerifyEmail, 24 * 60),
+        (Purpose::Invite, 24 * 60),
+    ] {
+        let issued = issue(purpose, at(1_000));
+        assert_eq!(
+            issued.stored.expires_at,
+            at(1_000) + Duration::minutes(minutes)
+        );
+        let link = Received::Link {
+            purpose,
+            token: issued.token.expose(),
+            binding: issued.binding.as_ref().map(token::Token::expose),
+        };
+        let last = issued.stored.expires_at - Duration::seconds(1);
+        assert!(matches!(
+            check(&issued.stored, &link, last),
+            LinkOutcome::Accepted(_)
+        ));
+        assert_eq!(
+            check(&issued.stored, &link, issued.stored.expires_at),
+            LinkOutcome::Refused(Why::Expired)
+        );
+    }
+}

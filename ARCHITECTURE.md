@@ -73,6 +73,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/hmac.rs` | HMAC over SHA-1 and SHA-256, private (used by `totp`, `recovery`, `secret`) |
 | `src/password.rs` | Argon2id `Hasher`: hash, verify, burn; `Policy`; `pwned` (range-API `Query` and `count`, no HTTP) |
 | `src/email.rs` | e-mail address normalisation |
+| `src/email_link.rs` | one-time e-mail links: `Purpose`, `issue` -> `Issued` (token, binding, code, `Stored` row), `check` -> `Outcome`; pure |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
@@ -97,6 +98,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
   only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
 - A ceremony is single use and a security key's signature counter, when non-zero, must grow (`tests/webauthn.rs`).
+- An e-mail link serves one purpose; a sign-in link needs the asking browser's binding and only replaces the password
+  step: `decide_login(Login::EmailLink, ..)` is `decide`, and no link outcome becomes a step-up `Grant`
+  (`tests/practices.rs`, `tests/policy_tables.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -111,7 +115,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up` | factor, code, claim |
-| sessions | `token`, `throttle`, `readiness` | token, session |
+| sessions | `token`, `throttle`, `readiness`, `email_link` | token, session, e-mail link |
 <!-- context-map:end -->
 
 ## Vocabulary
@@ -126,5 +130,6 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
+| e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
 | claim | not used: the library parses text from clients (`Token::parse`, `email::normalize`) and reads no signed claims | the app's cookie or JWT claims, if any |

@@ -5,7 +5,7 @@
 
 use auth::password::pwned;
 use auth::secret::Key;
-use auth::{email, recovery, token, totp};
+use auth::{email, email_link, recovery, token, totp};
 
 /// Cases per property.
 const CASES: u64 = 2_000;
@@ -153,6 +153,58 @@ fn pwned_count_never_panics_and_finds_its_own_line_among_noise() {
             "seed {seed}: {with_own:?}"
         );
     });
+}
+
+#[test]
+fn email_link_check_never_panics_on_any_received_text_and_accepts_its_own() {
+    use email_link::{Outcome, Purpose, Received, check, issue};
+    let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid");
+    let issued = issue(Purpose::SignIn, now);
+    let binding = issued.binding.as_ref().map(token::Token::expose);
+    each_case(|seed, rng| {
+        let (text, other) = (rng.text(80), rng.text(80));
+        for received in [
+            Received::Link {
+                purpose: Purpose::SignIn,
+                token: &text,
+                binding: Some(&other),
+            },
+            Received::Link {
+                purpose: Purpose::SignIn,
+                token: issued.token.expose(),
+                binding: Some(&text),
+            },
+            Received::Code {
+                purpose: Purpose::SignIn,
+                binding,
+                code: &text,
+            },
+            Received::Code {
+                purpose: Purpose::SignIn,
+                binding: Some(&text),
+                code: &other,
+            },
+        ] {
+            assert!(
+                matches!(check(&issued.stored, &received, now), Outcome::Refused(_)),
+                "seed {seed}: {received:?}"
+            );
+        }
+    });
+    // Round trip: the own code, with the separators a user types, is accepted.
+    let code = issued.code.as_ref().expect("sign-in code").expose();
+    let spaced = format!(" {}-{} ", &code[..4], &code[4..]);
+    for typed in [code, spaced.as_str()] {
+        let received = Received::Code {
+            purpose: Purpose::SignIn,
+            binding,
+            code: typed,
+        };
+        assert!(
+            matches!(check(&issued.stored, &received, now), Outcome::Accepted(_)),
+            "{typed}"
+        );
+    }
 }
 
 #[test]
