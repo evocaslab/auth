@@ -22,7 +22,7 @@ is asserted by a test in `tests/practices.rs`. What it is for, step by step: [do
 
 | Module | What |
 | --- | --- |
-| `password` | Argon2id (OWASP floor 19 MiB / 2 / 1), `needs_rehash`, `burn` for unknown users, `Policy` (12+, 64+ allowed) |
+| `password` | Argon2id (OWASP floor 19 MiB / 2 / 1), `needs_rehash`, `burn` for unknown users, `Policy` (12+, 64+ allowed); `password::pwned`: Pwned Passwords range-API helpers (`Query::prefix` to send, `count` on the response; no HTTP) |
 | `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
 | `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
 | `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
