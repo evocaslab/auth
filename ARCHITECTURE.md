@@ -75,6 +75,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/email.rs` | e-mail address normalisation |
 | `src/email_link.rs` | one-time e-mail links: `Purpose`, `issue` -> `Issued` (token, binding, code, `Stored` row), `check` -> `Outcome`; pure |
 | `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `alert`; pure |
+| `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
@@ -122,7 +123,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
-| sessions | `token`, `throttle`, `readiness`, `email_link`, `device` | token, session, e-mail link, known device |
+| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail` | token, session, e-mail link, known device, mail |
 <!-- context-map:end -->
 
 ## Vocabulary
@@ -139,6 +140,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
 | known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and only a successful sign-in from a new or cookie-less browser alerts | the `__Host-device` cookie, the per-user device table, the alert mail and its "this was not me" link |
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite, revoke-all); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
+| mail | content only: `mail::render(MailKind, &Context)` gives `Rendered` (subject, text, HTML); `mail::LinkUrl` holds the token in the fragment and redacts it in `Debug` and `Display` | the message, its sender, outbox, provider and retries (the shared mail crate) |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
 | claim | not parsed: the library reads no signed tokens; `federation::Claims` holds the assurance claims (`iss`, `amr`, `acr`, `auth_time`) of an ID token the app already verified | the app's cookie or JWT claims, if any |
 | provider identity | `federation::Identity`: the pair (`iss`, `sub`) of an `OpenID` Connect issuer, the only key of a provider user; a `federation::Link` ties it to a user; the e-mail is never part of it | the "Sign in with Google" button, the link table and the provider's profile |
