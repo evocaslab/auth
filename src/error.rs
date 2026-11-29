@@ -25,6 +25,9 @@ pub enum Error {
     WebAuthn(String),
     /// The app's credential or ceremony store failed; the text is the store's own error.
     Store(String),
+    /// A mail cannot be built: a link's public URL or route was refused, or a part is missing; the text
+    /// says which and never contains a token.
+    Mail(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -39,6 +42,7 @@ impl fmt::Display for Error {
             Self::Email(rule) => write!(f, "invalid e-mail address: {rule}"),
             Self::WebAuthn(why) => write!(f, "webauthn refused: {why}"),
             Self::Store(why) => write!(f, "store failed: {why}"),
+            Self::Mail(why) => write!(f, "mail refused: {why}"),
         }
     }
 }

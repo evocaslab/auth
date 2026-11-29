@@ -36,6 +36,7 @@ is asserted by a test in `tests/practices.rs`. What it is for, step by step: [do
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
 | `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |
 | `email_link` | one-time e-mail links: `Purpose` (`VerifyEmail` 24 h, `Reset` 30 min, `SignIn` 15 min, `Invite` 24 h, `RevokeAll` 24 h: "this was not me"), `issue` -> `Issued` (token, binding cookie and 8-digit code for sign-in, `Stored` row of digests), `check(stored, Received::{Link, Code}, now)` -> `Outcome::{Accepted(Next), Refused(Refusal)}`; 5 wrong codes kill a link; a sign-in link is a first factor only (`Login::EmailLink`). No storage, mail or routes |
+| `mail` | the content of the library's mails (`MailKind`: `VerifyEmail`, `Reset`, `SignIn`, `Invite`, `FactorChanged`, `NewDevice`): `render(kind, &Context)` -> `Rendered { subject, text, html }` (plain text first, HTML the same text escaped with one button, subject <= 78 characters, a footer naming the address); `LinkUrl::new(public_base, route, &token)` puts the token in the fragment and redacts it in `Debug` and `Display`. Sends nothing: the app hands `Rendered` to its mail sender |
 | root | `constant_time_eq` |
 
 ```rust

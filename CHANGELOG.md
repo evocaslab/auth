@@ -8,6 +8,12 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `mail`: the content of the library's mails, no sending. `MailKind` (`VerifyEmail`, `Reset`, `SignIn`, `Invite`,
+  `FactorChanged`, `NewDevice`); `render(kind, &Context)` gives `Rendered { subject, text, html }`: plain text, the
+  same text escaped as HTML with one button, a subject of at most 78 characters with no secret, a footer naming the
+  address; a `SignIn` mail carries the code and "type it on the device where you asked". `LinkUrl::new(public_base,
+  route, &token)` (https only, `http` for `localhost`) puts the token in the fragment; `Debug` and `Display` of a
+  `LinkUrl` or `Rendered` never show it. New error variant `Error::Mail`. New practice test: no token in either.
 - `device`: known devices for the new-device sign-in alert. `issue(now)` gives a 256-bit device cookie and the
   `KnownDevice` row (digest, first and last seen); `classify(known, cookie, now)` gives `Seen::Known`, `New` (not
   this user's, or unseen for 400 days) or `Missing` (none or malformed); `alert(Attempt, Seen)` is true only after
