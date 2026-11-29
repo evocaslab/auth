@@ -329,6 +329,8 @@ pub mod pwned {
     mod tests {
         use super::*;
 
+        // Not a secret: the public SHA-1 digest of the word "password", the range API's documented test vector.
+        // nosemgrep: rust-hardcoded-secret
         const PASSWORD_SUFFIX: &str = "1E4C9B93F3F0682250B6CF8331B7EE68FD8";
 
         #[test]

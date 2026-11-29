@@ -1,0 +1,50 @@
+# Static scan with ommascan, the private scanner baked into HQ's self-hosted runner image (`ommascan-ci`, pinned
+# there; HQ docs/design/ci-events.md, "ommascan in CI", channel 4). No token, no download, no secret.
+# Runs only on the org's self-hosted runners (the repository variable RUNNER set; never a hosted runner, which has no
+# scanner) and never for a fork's pull request. A runner image without the scanner skips the scan with a notice.
+# Actions are pinned by full commit SHA (Dependabot updates the pin and the version comment together).
+name: scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ommascan:
+    if: >-
+      vars.RUNNER != '' && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, hq-ci]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's scan reports only lines changed since its base.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: ommascan (built-in rules, fails on high)
+        env:
+          OMMASCAN_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! command -v ommascan-ci >/dev/null; then
+            echo "::notice::this runner image has no ommascan yet (HQ: just ci-runner-image); scan skipped"
+            exit 0
+          fi
+          ommascan-ci
+      - name: Keep the report
+        if: ${{ !cancelled() && hashFiles('ommascan.sarif') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ommascan-report
+          path: ommascan.sarif
+          retention-days: 7
