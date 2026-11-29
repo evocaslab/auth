@@ -8,6 +8,14 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `email_link`: one-time e-mail links for verify, reset, sign-in and invite. `issue(purpose, now)` gives the token,
+  for a sign-in also a binding cookie value and an 8-digit code, and the `Stored` row (digests only);
+  `check(&stored, &Received, now)` gives `Outcome::Accepted(Next)` or a typed `Refusal` (wrong purpose, token or
+  binding, spent, expired, wrong code, five wrong codes). A sign-in link is bound to the asking browser and is a
+  first factor only. New practice tests: a link never satisfies a second factor or a step-up, serves one purpose,
+  and a sign-in link needs its binding.
+- `second_factor::Login::EmailLink`: `decide_login` decides the second factor exactly as after a password;
+  `second_factor::may_offer_email_sign_in(policy)` is true only under `Required` (a practice test).
 - `password::pwned`: helpers for the Pwned Passwords range API (k-anonymity): `Query::new(password)` with
   `prefix()` (5 upper-case hex characters to send) and a private, zeroized suffix; `count(&query, body)` parses
   `SUFFIX:COUNT` lines (any case, CRLF), treats padding rows as absent and compares in constant time. No HTTP
