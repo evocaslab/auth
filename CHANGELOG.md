@@ -8,6 +8,15 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `device`: known devices for the new-device sign-in alert. `issue(now)` gives a 256-bit device cookie and the
+  `KnownDevice` row (digest, first and last seen); `classify(known, cookie, now)` gives `Seen::Known`, `New` (not
+  this user's, or unseen for 400 days) or `Missing` (none or malformed); `alert(Attempt, Seen)` is true only after
+  a successful sign-in from a new or cookie-less browser. New practice tests: a failed sign-in never alerts; the
+  row holds no cookie.
+- `email_link::Purpose::RevokeAll` (24 h, not browser-bound) and `Next::AllSessionsRevoked`: the alert mail's
+  "this was not me" link ends every session and asks for a new password. `Purpose::ALL` is now `[Purpose; 5]`;
+  both enums are `#[non_exhaustive]`, so only code that names the array's length changes. __Migration__: write
+  `[Purpose; 5]` (or iterate the array) where `[Purpose; 4]` was named.
 - `federation`: pure rules for signing in through Google or another OIDC provider (no protocol yet).
   `Identity::new(iss, sub)` is the only key; `decide_sign_in` gives `SignIn`, `CreateAccount`, `RefuseEmailTaken`
   or `RefuseNoAccount` and never links by e-mail; `may_link` needs an uncapped session with a fresh step-up;

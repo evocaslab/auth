@@ -5,7 +5,7 @@
 
 use auth::password::pwned;
 use auth::secret::Key;
-use auth::{email, email_link, recovery, token, totp};
+use auth::{device, email, email_link, recovery, token, totp};
 
 /// Cases per property.
 const CASES: u64 = 2_000;
@@ -205,6 +205,26 @@ fn email_link_check_never_panics_on_any_received_text_and_accepts_its_own() {
             "{typed}"
         );
     }
+}
+
+#[test]
+fn device_classify_never_panics_on_any_cookie_and_knows_its_own() {
+    let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid");
+    let issued = device::issue(now);
+    let rows = [issued.known.clone()];
+    each_case(|seed, rng| {
+        let text = rng.text(80);
+        assert_ne!(
+            device::classify(&rows, Some(&text), now),
+            device::Seen::Known,
+            "seed {seed}: {text:?}"
+        );
+    });
+    // Round trip: the own cookie is known.
+    assert_eq!(
+        device::classify(&rows, Some(issued.cookie.expose()), now),
+        device::Seen::Known
+    );
 }
 
 #[test]
