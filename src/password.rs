@@ -145,7 +145,8 @@ impl Hasher {
 /// refused, never truncated.
 pub const MAX_PASSWORD_LEN: usize = 256;
 
-/// Passwords no policy should let through; a breached-password list is the application's job.
+/// Passwords no policy should let through; the full breached-password check is [`pwned`], whose HTTP
+/// call is the application's job.
 const COMMON_PASSWORDS: &[&str] = &[
     "password",
     "password1",
@@ -207,6 +208,178 @@ impl Policy {
             return Err(Error::PasswordPolicy("must not contain the account name"));
         }
         Ok(())
+    }
+}
+
+pub mod pwned {
+    //! Breached-password check helpers for the Pwned Passwords range API (k-anonymity), with no HTTP.
+    //!
+    //! NIST SP 800-63B-4 and OWASP ASVS 5 (6.2.12) want a new password checked against breached ones.
+    //! The range API needs no key: the app sends only the first five hex characters of the password's
+    //! SHA-1 and compares the returned suffixes here, so neither the password nor its hash leaves.
+    //!
+    //! The app's part:
+    //!
+    //! 1. `let query = Query::new(password);`
+    //! 2. `GET https://api.pwnedpasswords.com/range/{query.prefix()}` with the header
+    //!    `Add-Padding: true` (hides the real response size) and a `User-Agent` naming the app.
+    //! 3. [`count`]`(&query, &body)`: `Some(n)` means seen in `n` breaches; refuse the password.
+    //! 4. When the call fails or times out, fail open: keep the built-in list of
+    //!    [`Policy::check`](super::Policy::check) and log the failure once, never the password.
+    //!
+    //! ```
+    //! use auth::password::pwned::{self, Query};
+    //!
+    //! let query = Query::new("password");
+    //! assert_eq!(query.prefix(), "5BAA6");
+    //! let body = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:9545824\r\n0018A45C4D1DEF81644B54AB7F969B88D65:0\r\n";
+    //! assert_eq!(pwned::count(&query, body), Some(9_545_824));
+    //! assert_eq!(pwned::count(&Query::new("correct horse battery"), body), None);
+    //! ```
+
+    use sha1::{Digest as _, Sha1};
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    /// Hex characters of the prefix sent to the API.
+    pub const PREFIX_LEN: usize = 5;
+    /// Hex characters of a SHA-1 digest.
+    const HASH_LEN: usize = 40;
+    /// Hex characters of the suffix kept local.
+    const SUFFIX_LEN: usize = HASH_LEN - PREFIX_LEN;
+
+    /// One password's range query: the 5-character prefix to send and the suffix kept private.
+    ///
+    /// The suffix is zeroized on drop and never returned; `Debug` shows only the prefix.
+    #[derive(Clone, Zeroize, ZeroizeOnDrop)]
+    pub struct Query {
+        prefix: [u8; PREFIX_LEN],
+        suffix: [u8; SUFFIX_LEN],
+    }
+
+    impl std::fmt::Debug for Query {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Query")
+                .field("prefix", &self.prefix())
+                .field("suffix", &"<redacted>")
+                .finish()
+        }
+    }
+
+    impl Query {
+        /// Hash `password` with SHA-1 (the API's format) and split the upper-case hex digest.
+        #[must_use]
+        pub fn new(password: &str) -> Self {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            let mut digest = Sha1::digest(password.as_bytes());
+            let mut hex = [0_u8; HASH_LEN];
+            for (pair, byte) in hex.chunks_exact_mut(2).zip(digest.iter()) {
+                pair[0] = HEX[usize::from(byte >> 4)];
+                pair[1] = HEX[usize::from(byte & 0x0f)];
+            }
+            let mut query = Self {
+                prefix: [0; PREFIX_LEN],
+                suffix: [0; SUFFIX_LEN],
+            };
+            query.prefix.copy_from_slice(&hex[..PREFIX_LEN]);
+            query.suffix.copy_from_slice(&hex[PREFIX_LEN..]);
+            hex.zeroize();
+            digest.as_mut_slice().zeroize();
+            query
+        }
+
+        /// The five upper-case hex characters to put in the URL: `/range/{prefix}`.
+        #[must_use]
+        pub fn prefix(&self) -> &str {
+            // The bytes come from the ASCII table above, so this never fails.
+            std::str::from_utf8(&self.prefix).unwrap_or_default()
+        }
+    }
+
+    /// How often the query's password was seen, read from a range response body.
+    ///
+    /// The body is `SUFFIX:COUNT` lines (`\n` or `\r\n`, any hex case). Malformed lines are skipped,
+    /// padding rows (count 0) mean "not found", and every line is compared in constant time.
+    /// `None` when the suffix is absent.
+    #[must_use]
+    pub fn count(query: &Query, body: &str) -> Option<u64> {
+        let mut found: Option<u64> = None;
+        for line in body.lines() {
+            let Some((suffix, n)) = line.split_once(':') else {
+                continue;
+            };
+            let suffix = suffix.trim().as_bytes();
+            if suffix.len() != SUFFIX_LEN {
+                continue;
+            }
+            let Ok(n) = n.trim().parse::<u64>() else {
+                continue;
+            };
+            let mut upper = [0_u8; SUFFIX_LEN];
+            for (out, c) in upper.iter_mut().zip(suffix) {
+                *out = c.to_ascii_uppercase();
+            }
+            if crate::constant_time_eq(&upper, &query.suffix) && n > 0 && found.is_none() {
+                found = Some(n);
+            }
+        }
+        found
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PASSWORD_SUFFIX: &str = "1E4C9B93F3F0682250B6CF8331B7EE68FD8";
+
+        #[test]
+        fn prefix_and_suffix_match_the_sha1_vector() {
+            // SHA-1("password") = 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+            let query = Query::new("password");
+            assert_eq!(query.prefix(), "5BAA6");
+            assert_eq!(&query.suffix, PASSWORD_SUFFIX.as_bytes());
+        }
+
+        #[test]
+        fn found_gives_the_count() {
+            let body = format!("0018A45C4D1DEF81644B54AB7F969B88D65:3\n{PASSWORD_SUFFIX}:42\n");
+            assert_eq!(count(&Query::new("password"), &body), Some(42));
+        }
+
+        #[test]
+        fn absent_suffix_is_not_found() {
+            let body = "0018A45C4D1DEF81644B54AB7F969B88D65:3\n";
+            assert_eq!(count(&Query::new("password"), body), None);
+        }
+
+        #[test]
+        fn padded_zero_row_is_not_found() {
+            let body = format!("{PASSWORD_SUFFIX}:0\n");
+            assert_eq!(count(&Query::new("password"), &body), None);
+        }
+
+        #[test]
+        fn malformed_lines_are_ignored() {
+            let body = format!(
+                "garbage\n:\n{PASSWORD_SUFFIX}\n{PASSWORD_SUFFIX}:x\n{PASSWORD_SUFFIX}5:1\n{PASSWORD_SUFFIX}:7\n"
+            );
+            assert_eq!(count(&Query::new("password"), &body), Some(7));
+        }
+
+        #[test]
+        fn lower_case_and_crlf_parse() {
+            let body = format!(
+                "0018a45c4d1def81644b54ab7f969b88d65:1\r\n{}:9\r\n",
+                PASSWORD_SUFFIX.to_lowercase()
+            );
+            assert_eq!(count(&Query::new("password"), &body), Some(9));
+        }
+
+        #[test]
+        fn debug_shows_only_the_prefix() {
+            let shown = format!("{:?}", Query::new("password"));
+            assert!(shown.contains("5BAA6"));
+            assert!(!shown.contains(PASSWORD_SUFFIX));
+        }
     }
 }
 
