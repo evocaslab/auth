@@ -34,7 +34,8 @@ is asserted by a test in `tests/practices.rs`. What it is for, step by step: [do
 | `readiness` | `check` -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
 | `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
-| `email_link` | one-time e-mail links: `Purpose` (`VerifyEmail` 24 h, `Reset` 30 min, `SignIn` 15 min, `Invite` 24 h), `issue` -> `Issued` (token, binding cookie and 8-digit code for sign-in, `Stored` row of digests), `check(stored, Received::{Link, Code}, now)` -> `Outcome::{Accepted(Next), Refused(Refusal)}`; 5 wrong codes kill a link; a sign-in link is a first factor only (`Login::EmailLink`). No storage, mail or routes |
+| `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |
+| `email_link` | one-time e-mail links: `Purpose` (`VerifyEmail` 24 h, `Reset` 30 min, `SignIn` 15 min, `Invite` 24 h, `RevokeAll` 24 h: "this was not me"), `issue` -> `Issued` (token, binding cookie and 8-digit code for sign-in, `Stored` row of digests), `check(stored, Received::{Link, Code}, now)` -> `Outcome::{Accepted(Next), Refused(Refusal)}`; 5 wrong codes kill a link; a sign-in link is a first factor only (`Login::EmailLink`). No storage, mail or routes |
 | root | `constant_time_eq` |
 
 ```rust
