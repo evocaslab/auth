@@ -112,6 +112,8 @@ targets auth 0.5 or later. The library has no CLI, so there is no `--json` contr
 
 Report a vulnerability privately; known advisories in the dependency tree and why they stay are listed in
 [SECURITY.md](SECURITY.md). `just q-bulwark` runs the bulwark static scan (needs `bulwark` on PATH and `BULWARK_RULES`).
+In CI, `.github/workflows/scan.yml` runs the same scanner (as `ommascan-ci`, built into HQ's self-hosted runner image)
+on pushes to `main` and on this repo's own pull requests, failing on a high finding; it never runs on a hosted runner.
 
 ## Develop
 
@@ -144,6 +146,7 @@ Generated from `needs.yaml` (`scripts/needs.py render`).
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
 | `gh` (tool) | develop, release | required | pull requests and issues and registry clones |
 | `bulwark` (tool) | develop | optional | the static security scan (just q-bulwark): rules, osv, gitleaks |
+| `ommascan-ci` (tool) | ci | optional | the static scan of .github/workflows/scan.yml; baked into HQ's self-hosted runner image |
 | `tmux` (tool) | develop | optional | hosts the Claude Code sessions (just cc-1) |
 | `claude` (tool) | develop | optional | Claude Code is the agent that works in this repo |
 | `crates.io,static.crates.io,github.com` (network) | develop, test, ci, release | required | the first build fetches crates and the advisory db; releases push a tag |
