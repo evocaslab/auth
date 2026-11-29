@@ -3,6 +3,7 @@
 //! case names its seed and input). Moving to `proptest` (with shrinking) is a dependency decision, see
 //! `docs/backlog/B-261110-proptest-for-property-tests.md`.
 
+use auth::password::pwned;
 use auth::secret::Key;
 use auth::{email, recovery, token, totp};
 
@@ -137,6 +138,21 @@ fn key_hex_parse_never_panics_and_round_trips() {
         let back = Key::from_hex(&key.to_hex()).expect("own hex parses");
         assert_eq!(back.to_hex(), key.to_hex());
     }
+}
+
+#[test]
+fn pwned_count_never_panics_and_finds_its_own_line_among_noise() {
+    let query = pwned::Query::new("password");
+    let own = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:17";
+    each_case(|seed, rng| {
+        let noise = format!("{}:{}\n{}", rng.text(40), rng.text(8), rng.text(60));
+        let _ = pwned::count(&query, &noise);
+        let with_own = format!("{noise}\n{own}\r\n{}", rng.text(40));
+        assert!(
+            pwned::count(&query, &with_own).is_some(),
+            "seed {seed}: {with_own:?}"
+        );
+    });
 }
 
 #[test]
