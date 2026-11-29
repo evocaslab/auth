@@ -8,6 +8,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `federation`: pure rules for signing in through Google or another OIDC provider (no protocol yet).
+  `Identity::new(iss, sub)` is the only key; `decide_sign_in` gives `SignIn`, `CreateAccount`, `RefuseEmailTaken`
+  or `RefuseNoAccount` and never links by e-mail; `may_link` needs an uncapped session with a fresh step-up;
+  `may_unlink` keeps a way in; `assurance` is `MultiFactor` only from a trusted issuer with `amr`/`acr` and a fresh
+  `auth_time`. `second_factor::Login::Provider(Assurance)` decides the second factor after it. New practice tests.
 - `email_link`: one-time e-mail links for verify, reset, sign-in and invite. `issue(purpose, now)` gives the token,
   for a sign-in also a binding cookie value and an 8-digit code, and the `Stored` row (digests only);
   `check(&stored, &Received, now)` gives `Outcome::Accepted(Next)` or a typed `Refusal` (wrong purpose, token or

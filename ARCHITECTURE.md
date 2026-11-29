@@ -79,6 +79,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
+| `src/federation.rs` | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in` -> `Decision`, `may_link`, `may_unlink`, `assurance` -> `Assurance`; no protocol, pure |
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
 | `src/webauthn.rs` | feature `webauthn`: `RelyingParty` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage and no clock |
@@ -101,6 +102,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - An e-mail link serves one purpose; a sign-in link needs the asking browser's binding and only replaces the password
   step: `decide_login(Login::EmailLink, ..)` is `decide`, and no link outcome becomes a step-up `Grant`
   (`tests/practices.rs`, `tests/policy_tables.rs`).
+- A provider sign-in is keyed by (`iss`, `sub`) and never links by e-mail; a provider's MFA counts only from an issuer
+  the app trusts, with `amr`/`acr` and a fresh `auth_time`; otherwise the second factor is decided as after a password
+  (`src/federation.rs` tests, `tests/practices.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -114,7 +118,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | Context | Owns (`src/`) | Glossary terms |
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
-| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up` | factor, code, claim |
+| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link` | token, session, e-mail link |
 <!-- context-map:end -->
 
@@ -132,4 +136,5 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
-| claim | not used: the library parses text from clients (`Token::parse`, `email::normalize`) and reads no signed claims | the app's cookie or JWT claims, if any |
+| claim | not parsed: the library reads no signed tokens; `federation::Claims` holds the assurance claims (`iss`, `amr`, `acr`, `auth_time`) of an ID token the app already verified | the app's cookie or JWT claims, if any |
+| provider identity | `federation::Identity`: the pair (`iss`, `sub`) of an `OpenID` Connect issuer, the only key of a provider user; a `federation::Link` ties it to a user; the e-mail is never part of it | the "Sign in with Google" button, the link table and the provider's profile |

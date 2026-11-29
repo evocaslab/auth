@@ -25,6 +25,8 @@
 
 use time::{Duration, OffsetDateTime};
 
+use crate::federation::Assurance;
+
 /// A kind of second factor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -160,6 +162,10 @@ pub enum Login {
     /// step only, so the second factor is decided exactly as after a password. Offer such links only
     /// when [`may_offer_email_sign_in`] holds.
     EmailLink,
+    /// A verified provider sign-in ([`crate::federation::decide_sign_in`] gave `SignIn`) with its
+    /// [`crate::federation::assurance`]: `SingleFactor` is decided exactly as after a password;
+    /// `MultiFactor` (a trusted issuer proved MFA recently) proceeds.
+    Provider(crate::federation::Assurance),
 }
 
 /// The decision after a correct password.
@@ -206,7 +212,10 @@ pub fn decide_login(
     now: OffsetDateTime,
 ) -> Decision {
     match login {
-        Login::Password | Login::EmailLink => decide(policy, account, now),
+        Login::Password | Login::EmailLink | Login::Provider(Assurance::SingleFactor) => {
+            decide(policy, account, now)
+        }
+        Login::Provider(Assurance::MultiFactor) => Decision::Proceed,
         Login::Passkey if account.enrolled.passwordless => Decision::Proceed,
         Login::Passkey => Decision::PasswordlessOff,
     }
