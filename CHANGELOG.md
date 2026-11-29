@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added
+
+- `password::pwned`: helpers for the Pwned Passwords range API (k-anonymity): `Query::new(password)` with
+  `prefix()` (5 upper-case hex characters to send) and a private, zeroized suffix; `count(&query, body)` parses
+  `SUFFIX:COUNT` lines (any case, CRLF), treats padding rows as absent and compares in constant time. No HTTP
+  and no new dependency; the app makes the call and fails open to the built-in list.
+
 ## [0.5.1] - 2026-11-26
 
 Nothing breaks for 0.5.0 users.

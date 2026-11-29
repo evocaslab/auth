@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-11-13.
+Reviewed against the code on 2026-11-29.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, keeps no state and reads
@@ -71,7 +71,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/error.rs` | the crate's `Error` type; no variant carries a secret |
 | `src/random.rs` | OS random bytes (`getrandom`), the one source for every secret |
 | `src/hmac.rs` | HMAC over SHA-1 and SHA-256, private (used by `totp`, `recovery`, `secret`) |
-| `src/password.rs` | Argon2id `Hasher`: hash, verify, burn |
+| `src/password.rs` | Argon2id `Hasher`: hash, verify, burn; `Policy`; `pwned` (range-API `Query` and `count`, no HTTP) |
 | `src/email.rs` | e-mail address normalisation |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
@@ -126,4 +126,5 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
+| breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
 | claim | not used: the library parses text from clients (`Token::parse`, `email::normalize`) and reads no signed claims | the app's cookie or JWT claims, if any |

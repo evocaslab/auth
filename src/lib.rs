@@ -5,7 +5,7 @@
 //!
 //! | Module | What | Practice |
 //! | --- | --- | --- |
-//! | [`password`] | Argon2id hash, verify, rehash check, dummy verify, policy | OWASP profile (19 MiB, 2, 1); rehash on login; 12+ chars, 64+ allowed |
+//! | [`password`] | Argon2id hash, verify, rehash check, dummy verify, policy; [`password::pwned`] breached-password range helpers | OWASP profile (19 MiB, 2, 1); rehash on login; 12+ chars, 64+ allowed; only a 5-character SHA-1 prefix leaves |
 //! | [`totp`] | RFC 6238 codes (6 digits, 30 s, one step of skew), replay guard, `otpauth` URL | a step is accepted once |
 //! | [`token`] | 256-bit opaque tokens, SHA-256 digests | only the digest is stored; malformed input never reaches a lookup |
 //! | [`recovery`] | ten single-use codes, keyed HMAC digests | unbiased symbols, a stolen database does not give the codes |
