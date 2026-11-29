@@ -9,6 +9,7 @@
 | [incidents/](incidents/README.md) | post-incident notes |
 | [changelog/](changelog/README.md) | what landed, one file per landed branch |
 | [decisions/](decisions/README.md) | decisions and their reasons |
+| [design/](design/login-methods.md) | design notes before a decision: [login methods](design/login-methods.md) (guest sessions, e-mail links, OIDC, next improvements) |
 | Maintainer questions | GitHub issues with the label `maintainer-question` (`just docs-questions`) |
 | Manual actions | GitHub issues with the label `manual-action` (`just docs-actions`) |
 
