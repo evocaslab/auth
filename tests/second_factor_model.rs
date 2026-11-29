@@ -3,6 +3,7 @@
 //! `decide_login`. Dependency-free (a property library is a maintainer decision,
 //! `docs/backlog/B-261110-proptest-for-property-tests.md`); time is a plain value, never a sleep.
 
+use auth::federation::Assurance;
 use auth::second_factor::{
     Account, Decision, Enrolled, Factor, Login, Policy, decide, decide_login, may_remove,
 };
@@ -276,6 +277,25 @@ fn decide_login_matrix() {
                         Decision::PasswordlessOff
                     },
                     "{policy:?} totp {totp}"
+                );
+                // A provider sign-in: single factor is a password; trusted fresh MFA proceeds.
+                assert_eq!(
+                    decide_login(
+                        Login::Provider(Assurance::SingleFactor),
+                        policy,
+                        &account,
+                        now
+                    ),
+                    decide(policy, &account, now)
+                );
+                assert_eq!(
+                    decide_login(
+                        Login::Provider(Assurance::MultiFactor),
+                        policy,
+                        &account,
+                        now
+                    ),
+                    Decision::Proceed
                 );
             }
         }

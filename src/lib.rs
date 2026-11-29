@@ -16,6 +16,7 @@
 //! | [`readiness`] | startup self-check: RP id vs public URL host, origins, secrets key | a misconfigured RP id strands passkeys; one log line and a list of reasons for `/auth/me` |
 //! | [`step_up`] | `StepUp`: password, TOTP code or fresh passkey assertion, typed `Outcome` | a TOTP code is accepted once; a stale assertion is refused |
 //! | [`email_link`] | one-time e-mail links: `Purpose`, `issue`, `check` -> `Outcome`; sign-in links bound to the asking browser, 8-digit code | `GET` never spends; a sign-in link is a first factor only; 5 wrong codes kill the link |
+//! | [`federation`] | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in`, `may_link`, `may_unlink`, `assurance` | never a key or a link by e-mail; link only from a fresh, uncapped session; MFA trusted only from a named issuer with fresh claims |
 //! | [`email`] | trim, lower-case, punycode the domain, shape check | ASCII local part, 64 / 254 octets, one `@` |
 //! | [`constant_time_eq`] | timing-safe compare | length-only timing |
 //!
@@ -40,6 +41,7 @@ mod hmac;
 pub mod email;
 pub mod email_link;
 pub mod error;
+pub mod federation;
 pub mod password;
 pub mod random;
 pub mod readiness;

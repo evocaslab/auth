@@ -1142,3 +1142,136 @@ mod passwordless_passkeys {
         );
     }
 }
+
+// --- federation --------------------------------------------------------------------------------
+// The full tables are the unit tests of `src/federation.rs`.
+
+mod federation {
+    //! Practice: a provider user is (`iss`, `sub`); the e-mail never selects or links an account; a
+    //! provider's MFA counts only from an issuer the app trusts, with fresh claims.
+    use super::t0;
+    use auth::federation::{
+        Assurance, Claims, Decision, Identity, NewAccounts, TrustedIssuer, WaysIn, assurance,
+        decide_sign_in, may_unlink,
+    };
+    use auth::second_factor::{Account, Enrolled, Login, Policy, decide, decide_login};
+    use time::Duration;
+
+    const GOOGLE: &str = "https://accounts.google.com";
+
+    /// Every `pub fn` signature of `src/federation.rs`, from `pub fn` to the body's `{`.
+    fn signatures() -> Vec<String> {
+        let text = std::fs::read_to_string("src/federation.rs").expect("src/federation.rs");
+        text.split("pub fn ")
+            .skip(1)
+            .map(|rest| rest.split('{').next().expect("signature").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn no_function_takes_an_email_as_the_identity_key() {
+        let sigs = signatures();
+        assert!(sigs.len() >= 4, "{sigs:?}");
+        for sig in sigs {
+            for param in sig.split([',', '(']) {
+                let Some((name, ty)) = param.split_once(':') else {
+                    continue;
+                };
+                if name.contains("email") || name.contains("mail") {
+                    assert_eq!(ty.trim(), "bool", "an e-mail is at most a flag: {sig}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_identity_never_links_to_the_account_with_its_address() {
+        let id = Identity::new(GOOGLE, "victim-or-attacker").unwrap();
+        for policy in [NewAccounts::Allowed, NewAccounts::Refused] {
+            assert_eq!(
+                decide_sign_in::<u64>(&id, None, true, policy),
+                Decision::RefuseEmailTaken
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_way_in_is_never_unlinked() {
+        assert!(!may_unlink(&WaysIn {
+            links: 1,
+            ..WaysIn::default()
+        }));
+    }
+
+    #[test]
+    fn provider_mfa_counts_only_when_trusted_and_fresh() {
+        let mfa = Claims {
+            iss: GOOGLE.into(),
+            amr: vec!["mfa".into()],
+            acr: None,
+            auth_time: Some(t0()),
+        };
+        assert_eq!(
+            assurance(&mfa, &[], t0()),
+            Assurance::SingleFactor,
+            "untrusted"
+        );
+        let trusted = [TrustedIssuer {
+            iss: GOOGLE.into(),
+            mfa_acr: Vec::new(),
+            max_age: Duration::minutes(5),
+        }];
+        assert_eq!(assurance(&mfa, &trusted, t0()), Assurance::MultiFactor);
+        assert_eq!(
+            assurance(&mfa, &trusted, t0() + Duration::minutes(6)),
+            Assurance::SingleFactor,
+            "stale auth_time"
+        );
+        let pwd = Claims {
+            amr: vec!["pwd".into()],
+            ..mfa.clone()
+        };
+        assert_eq!(assurance(&pwd, &trusted, t0()), Assurance::SingleFactor);
+        let silent = Claims {
+            amr: Vec::new(),
+            auth_time: None,
+            ..mfa
+        };
+        assert_eq!(
+            assurance(&silent, &trusted, t0()),
+            Assurance::SingleFactor,
+            "no data"
+        );
+    }
+
+    #[test]
+    fn a_single_factor_provider_sign_in_is_decided_as_a_password() {
+        let required = Policy::Required {
+            since: t0(),
+            grace: Duration::ZERO,
+        };
+        for enrolled in [
+            Enrolled::default(),
+            Enrolled {
+                totp: true,
+                ..Enrolled::default()
+            },
+        ] {
+            let account = Account {
+                created_at: t0(),
+                enrolled,
+            };
+            for policy in [Policy::Off, Policy::Optional, required] {
+                assert_eq!(
+                    decide_login(
+                        Login::Provider(Assurance::SingleFactor),
+                        policy,
+                        &account,
+                        t0()
+                    ),
+                    decide(policy, &account, t0())
+                );
+            }
+        }
+    }
+}
