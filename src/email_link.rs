@@ -28,9 +28,18 @@
 //! - [`Outcome::Accepted`]: spend the row with one conditional
 //!   `UPDATE ... SET spent = 1 WHERE digest = ? AND spent = 0`; zero rows updated means another
 //!   request spent it first: refuse. Then act on the [`Next`] step.
-//! - [`Refusal::WrongCode`]: store `wrong_codes + 1` (at `remaining == 0` the link is dead).
+//! - A typed code ([`Received::Code`]): reserve the attempt *before* the check, with one conditional
+//!   `UPDATE ... SET wrong_codes = wrong_codes + 1 WHERE digest = ? AND wrong_codes < 5`; zero rows
+//!   updated: refuse. Then call [`check`] with the row as read before that update. A read, check and
+//!   write afterwards lets parallel guesses all see the same count, so the limit of five would not
+//!   hold. The column counts code attempts, so an accepted code uses one too; the link is spent then
+//!   anyway.
 //!
 //! # A sign-in link is a first factor only
+//!
+//! Offer sign-in links only when the app's second-factor policy is `Required`
+//! (`second_factor::may_offer_email_sign_in`). Otherwise the mailbox alone would be the whole
+//! account, which the design note rejects.
 //!
 //! [`Next::FirstFactorPassed`] replaces the password step, nothing more: run
 //! `second_factor::decide_login(Login::EmailLink, ..)` exactly as after a password. It never
@@ -213,7 +222,8 @@ pub fn issue(purpose: Purpose, now: OffsetDateTime) -> Issued {
         binding_digest: binding.as_ref().map(Token::digest),
         code_digest: code.as_ref().map(|c| code_digest(&digest, c.expose())),
         digest,
-        expires_at: now + purpose.lifetime(),
+        // Past the last representable date the link is born expired: fail closed, never panic.
+        expires_at: now.checked_add(purpose.lifetime()).unwrap_or(now),
         spent: false,
         wrong_codes: 0,
     };
@@ -294,7 +304,8 @@ pub enum Refusal {
     Expired,
     /// A sign-in link without the asking browser's binding cookie (another device).
     WrongBinding,
-    /// A wrong code: store `wrong_codes + 1`; at `remaining == 0` the link is dead.
+    /// A wrong code (the attempt was already reserved, see the module docs); at `remaining == 0`
+    /// the link is dead.
     WrongCode {
         /// Codes left before the link dies.
         remaining: u8,
@@ -434,6 +445,18 @@ mod tests {
         assert_eq!(
             format!("{:?}", code_from(1234).expect("in range")),
             "Code(..)"
+        );
+    }
+
+    #[test]
+    fn issue_at_the_end_of_time_is_born_expired_not_a_panic() {
+        let issued = issue(
+            Purpose::Invite,
+            OffsetDateTime::new_utc(time::Date::MAX, time::Time::MIDNIGHT),
+        );
+        assert_eq!(
+            issued.stored.expires_at,
+            OffsetDateTime::new_utc(time::Date::MAX, time::Time::MIDNIGHT)
         );
     }
 
