@@ -12,6 +12,9 @@ A git dependency pinned to a tag, never a branch (`Cargo.lock` records the commi
 ```toml
 [dependencies]
 auth = { git = "https://github.com/evocaslab/auth", tag = "v0.5.1" }
+# From the first release after v0.5.1 the package is `evocaslab-auth`; keep the key `auth` (so `use auth::...` stays)
+# and name the package:
+# auth = { git = "https://github.com/evocaslab/auth", tag = "vX.Y.Z", package = "evocaslab-auth" }
 ```
 
 ## Use
@@ -95,7 +98,7 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 
 ## Upgrading
 
-1. Change `tag = "vX.Y.Z"` in the consumer's `Cargo.toml`, run `cargo update -p auth`.
+1. Change `tag = "vX.Y.Z"` in the consumer's `Cargo.toml`, run `cargo update -p auth` (`-p evocaslab-auth` once the package carries the prefix).
 2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the __Migration__ lines first.
 3. Run the consumer's gate and its compatibility test; if red, stay on the old tag and file an item.
 
@@ -113,8 +116,9 @@ targets auth 0.5 or later. The library has no CLI, so there is no `--json` contr
 
 Report a vulnerability privately; known advisories in the dependency tree and why they stay are listed in
 [SECURITY.md](SECURITY.md). `just q-bulwark` runs the bulwark static scan (needs `bulwark` on PATH and `BULWARK_RULES`).
-In CI, `.github/workflows/scan.yml` runs the same scanner (as `ommascan-ci`, built into HQ's self-hosted runner image)
-on pushes to `main` and on this repo's own pull requests, failing on a high finding; it never runs on a hosted runner.
+In CI, `.github/workflows/scan.yml` runs the same scanner (as `ommascan-ci`) on pushes to `main` and on this repo's own
+pull requests, failing on a high finding. It runs on a GitHub-hosted runner, whose image has no scanner yet, so it
+skips with a notice until the scanner ships as a public action. No workflow here uses a self-hosted runner.
 
 ## Develop
 
@@ -147,7 +151,7 @@ Generated from `needs.yaml` (`scripts/needs.py render`).
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
 | `gh` (tool) | develop, release | required | pull requests and issues and registry clones |
 | `bulwark` (tool) | develop | optional | the static security scan (just q-bulwark): rules, osv, gitleaks |
-| `ommascan-ci` (tool) | ci | optional | the static scan of .github/workflows/scan.yml; baked into HQ's self-hosted runner image |
+| `ommascan-ci` (tool) | ci | optional | the static scan of .github/workflows/scan.yml, on a GitHub-hosted runner |
 | `tmux` (tool) | develop | optional | hosts the Claude Code sessions (just cc-1) |
 | `claude` (tool) | develop | optional | Claude Code is the agent that works in this repo |
 | `crates.io,static.crates.io,github.com` (network) | develop, test, ci, release | required | the first build fetches crates and the advisory db; releases push a tag |

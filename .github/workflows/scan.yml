@@ -1,8 +1,8 @@
-# Static scan with ommascan, the private scanner baked into HQ's self-hosted runner image (`ommascan-ci`, pinned
-# there; HQ docs/design/ci-events.md, "ommascan in CI", channel 4). No token, no download, no secret.
-# Runs only on the org's self-hosted runners (the repository variable RUNNER set; never a hosted runner, which has no
-# scanner) and never for a fork's pull request. A runner image without the scanner skips the scan with a notice.
-# Actions are pinned by full commit SHA (Dependabot updates the pin and the version comment together).
+# Static scan with ommascan (`ommascan-ci`; HQ docs/design/ci-events.md, "ommascan in CI"). No token, no secret.
+# Runs on a GitHub-hosted runner: this repo is meant to be public, and a public repo never uses a self-hosted runner
+# (a pull request could run code on it; HQ practices/github-actions-runners.md). The hosted image has no scanner yet,
+# so the job skips with a notice until the public signed `ommascan-dist` action exists; then a step installs it here.
+# Never for a fork's pull request. Actions are pinned by full commit SHA (Dependabot updates pin and comment together).
 name: scan
 
 on:
@@ -20,9 +20,9 @@ concurrency:
 jobs:
   ommascan:
     if: >-
-      vars.RUNNER != '' && (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, hq-ci]
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -37,7 +37,7 @@ jobs:
           OMMASCAN_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if ! command -v ommascan-ci >/dev/null; then
-            echo "::notice::this runner image has no ommascan yet (HQ: just ci-runner-image); scan skipped"
+            echo "::notice::the hosted runner has no ommascan yet (waits for the public ommascan-dist action); scan skipped"
             exit 0
           fi
           ommascan-ci

@@ -22,9 +22,10 @@ A git dependency pinned to a release tag, never a branch:
 ```toml
 [dependencies]
 auth = { git = "https://github.com/evocaslab/auth", tag = "v0.5.0", features = ["webauthn", "qr"] }
+# After v0.5.1 the package is `evocaslab-auth`: add `package = "evocaslab-auth"` and keep the key `auth`.
 ```
 
-Upgrading: change the tag, run `cargo update -p auth`, read `CHANGELOG.md` between the two tags (the **Migration**
+Upgrading: change the tag, run `cargo update -p auth` (`-p evocaslab-auth` after the rename), read `CHANGELOG.md` between the two tags (the **Migration**
 lines first), then run the app's tests.
 
 ## Which module for which step

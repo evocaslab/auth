@@ -6,7 +6,8 @@ plain word **auth**. Colours and the name live in [`brand/brand.yaml`](../brand/
 
 ## Name
 
-**auth**, always lower-case, in text and in code (`auth = { git = ... }`, `use auth::...`). Short for authentication:
+**auth**, always lower-case, in text and in code (`auth = { git = ..., package = "evocaslab-auth" }`, `use auth::...`); the package name carries the `evocaslab-`
+prefix, the key and the import do not. Short for authentication:
 the library holds the parts a service needs to know who signs in.
 
 ## Audience

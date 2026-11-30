@@ -2,7 +2,8 @@
 
 Who uses `auth` and for what. The actor is always the developer of a Rust web app that embeds the library; the app
 owns storage, HTTP and the clock (see [ARCHITECTURE.md](../ARCHITECTURE.md)). Each line names the module that serves
-it; `tests/practices.rs` asserts the rule behind it.
+it; `tests/practices.rs` asserts the rule behind it. [user-stories.md](user-stories.md) gives each row (same
+number) its Given/When/Then lines and the test that proves them.
 
 | # | As an app developer, I want to | So that | Module |
 | --- | --- | --- | --- |

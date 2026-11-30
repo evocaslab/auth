@@ -10,7 +10,7 @@ parts:
   reasoning:
     present: [docs/decisions/]
   design:
-    present: [ARCHITECTURE.md, docs/use-cases.md]
+    present: [ARCHITECTURE.md, docs/use-cases.md, docs/user-stories.md]
   contract:
     present: [README.md, CHANGELOG.md]
   trust:
@@ -19,3 +19,5 @@ parts:
     exempt: one maintainer and no outside contributions yet; the README Develop section covers setup
   agents:
     present: [AGENTS.md, skills/auth/SKILL.md]
+boundaries: # the invariant of ARCHITECTURE.md: no clock or environment read in src/, no network, runtime or database crate
+  cmd: [bash, scripts/docs/boundaries.sh]
