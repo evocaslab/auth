@@ -36,9 +36,9 @@ needs:
      why: "the static security scan (just q-bulwark): rules, osv, gitleaks", check: command,
      fix: "build it from https://github.com/evocaslab/bulwark (cargo build --release -p bulwark)"}
   - {kind: tool, name: ommascan-ci, contexts: [ci], level: optional,
-     fallback: "the scan job skips with a notice (a runner image without the scanner, or RUNNER unset)",
-     why: "the static scan of .github/workflows/scan.yml; baked into HQ's self-hosted runner image", check: command,
-     fix: "HQ: just ci-runner-image (the org's runners then use the new image)"}
+     fallback: "the scan job skips with a notice (the hosted runner image has no scanner yet)",
+     why: "the static scan of .github/workflows/scan.yml, on a GitHub-hosted runner", check: command,
+     fix: "a step that installs the public ommascan-dist action (HQ docs/design/ci-events.md)"}
   - {kind: tool, name: tmux, contexts: [develop], level: optional, fallback: "run Claude Code in a plain terminal",
      why: "hosts the Claude Code sessions (just cc-1)", check: command, fix: install tmux}
   - {kind: tool, name: claude, contexts: [develop], level: optional, fallback: "edit by hand without agent sessions",

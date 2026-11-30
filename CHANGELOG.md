@@ -6,6 +6,22 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Changed
+
+- The package is renamed `auth` → `evocaslab-auth` (the umbrella prefix, HQ practices/naming-and-rebrand.md); the
+  library name stays `auth`, so `use auth::...` is unchanged. __Migration__: keep the dependency key and add the
+  package, `auth = { git = "https://github.com/evocaslab/auth", tag = "...", package = "evocaslab-auth" }`, then
+  `cargo update -p evocaslab-auth`.
+- The check and scan workflows run only on GitHub-hosted runners (a public repo never uses a self-hosted one; the
+  `RUNNER` repo variable is no longer read); the scan skips with a notice until the scanner ships as a public action.
+  A Pages deploy draft (`.github/workflow-drafts/pages.yml`, the API docs at docs.evocaslab.com/auth/) waits for the
+  repo to go public.
+
+### Security
+
+- RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3 through `webauthn_rp` → `ed25519-dalek`) is accepted with a reason in
+  `deny.toml` and SECURITY.md: the fix is 5.1.0, which `ed25519-dalek` 2 cannot take.
+
 ### Added
 
 - `mail`: the content of the library's mails, no sending. `MailKind` (`VerifyEmail`, `Reset`, `SignIn`, `Invite`,
