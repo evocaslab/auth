@@ -270,7 +270,8 @@ pub mod pwned {
         #[must_use]
         pub fn new(password: &str) -> Self {
             const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            let mut digest = Sha1::digest(password.as_bytes());
+            // scan:ignore RS007 the Pwned Passwords range API defines SHA-1; the digest only picks a k-anonymity bucket
+            let mut digest = Sha1::digest(password.as_bytes()); // scan:ignore RS026 not stored: an API lookup key, not a password hash
             let mut hex = [0_u8; HASH_LEN];
             for (pair, byte) in hex.chunks_exact_mut(2).zip(digest.iter()) {
                 pair[0] = HEX[usize::from(byte >> 4)];

@@ -34,27 +34,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "auth"
-version = "0.5.1"
-dependencies = [
- "argon2",
- "base64",
- "chacha20poly1305",
- "getrandom 0.4.3",
- "idna",
- "p256",
- "qrcodegen",
- "serde_json",
- "sha1",
- "sha2 0.11.1",
- "subtle",
- "tempfile",
- "time",
- "webauthn_rp",
- "zeroize",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -376,6 +355,27 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "evocaslab-auth"
+version = "0.5.1"
+dependencies = [
+ "argon2",
+ "base64",
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "idna",
+ "p256",
+ "qrcodegen",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
+ "time",
+ "webauthn_rp",
+ "zeroize",
 ]
 
 [[package]]

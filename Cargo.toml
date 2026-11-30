@@ -1,5 +1,6 @@
 [package]
-name = "auth"
+# The registry name carries the umbrella prefix; `[lib] name` keeps `use auth::...` (HQ practices/naming-and-rebrand.md).
+name = "evocaslab-auth"
 version = "0.5.1"
 edition = "2024"
 # MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
@@ -10,6 +11,9 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 # Private library: `cargo publish` is refused; delivery is a git tag (HQ practices/shared-libraries.md).
 publish = false
+
+[lib]
+name = "auth"
 
 # Document every cargo feature here, one comment line each, and what it pulls in.
 [features]
