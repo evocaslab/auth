@@ -1,8 +1,17 @@
 # auth
 
-Building blocks for a web login with a mandatory second factor in Rust: Argon2id passwords, TOTP, opaque tokens,
-recovery codes, throttling, WebAuthn (passkeys and security keys) and the policy for adding and removing factors. No framework, no storage, no
-clock: your app supplies them. Part of [evocaslab](https://github.com/evocaslab); rules for its shared libraries: HQ
+auth is a Rust library with the building blocks for a web login with a mandatory second factor, for apps that bring
+their own framework and storage.
+
+- **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
+  and the policy for adding and removing factors.
+- **Why.** No framework, no storage, no clock: your app supplies them, so the library fits any web stack. Each
+  practice of HQ [auth-and-security](https://github.com/evocaslab/hq/blob/main/practices/auth-and-security.md) is
+  asserted by a test.
+- **How.** Add `auth` as a git dependency pinned to a tag (see [Install](#install)), then start from
+  `password::Hasher` and `second_factor::decide`.
+
+Part of [evocaslab](https://github.com/evocaslab); rules for its shared libraries: HQ
 [shared-libraries](https://github.com/evocaslab/hq/blob/main/practices/shared-libraries.md).
 
 ## Install
@@ -99,7 +108,7 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 ## Upgrading
 
 1. Change `tag = "vX.Y.Z"` in the consumer's `Cargo.toml`, run `cargo update -p auth` (`-p evocaslab-auth` once the package carries the prefix).
-2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the __Migration__ lines first.
+2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the **Migration** lines first.
 3. Run the consumer's gate and its compatibility test; if red, stay on the old tag and file an item.
 
 A fix needed in the library is a branch here and a new patch release, never a `[patch]` in the consumer.
