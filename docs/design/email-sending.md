@@ -208,7 +208,7 @@ pub enum TransportError {
 2. `evocaslab/mail` 0.1: `MailTransport`, `smtp`, `Failover`, the outbox policy, `MemoryTransport`, `ScriptedTransport`
    (HQ `B-261127-mail-crate`).
 3. The domain and the two provider accounts (the maintainer's manual action; HQ `B-261108-mail-via-cloudflare`).
-4. HQ's `Notifier` sends through it (HQ `B-261102-hq-auth-mail-sender`); then trykut, report-bot, optiomni.
+4. HQ's `Notifier` sends through it (HQ `B-261102-hq-auth-mail-sender`); then the other apps that send mail.
 
 ## Risks
 
