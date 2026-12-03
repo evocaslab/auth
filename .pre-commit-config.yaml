@@ -177,3 +177,11 @@ repos:
         files: ^(Cargo\.(toml|lock)|deny\.toml)$
         pass_filenames: false
         stages: [pre-push]
+- repo: local
+  hooks:
+    - id: no-backlog-files
+      # Items live in the backlog hub: no docs/backlog item file in a commit (vendored by HQ).
+      name: no backlog item files
+      entry: uv run --script scripts/no_backlog_files.py
+      language: system
+      files: ^docs/backlog/B-[^/]*\.md$
