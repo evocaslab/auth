@@ -6,6 +6,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
 ### Changed
 
 - The package is renamed `auth` → `evocaslab-auth` (the umbrella prefix, HQ practices/naming-and-rebrand.md); the
