@@ -71,6 +71,11 @@ This file holds only what is specific to this repo; it wins where the two differ
   denies them and every denial costs a turn. For a change in many files, Write a script and run it. Reasons:
   [practices/agent-instructions.md](https://github.com/evocaslab/hq/blob/main/practices/agent-instructions.md).
 - Conformance: edit-rule-present
+- Development flow (kind: library; [HQ dev-flow](https://github.com/evocaslab/hq/blob/main/practices/dev-flow.md)):
+  T0 prek hooks, T1 `just q-gate-bg`, T2 `just q-check` plus CI `check` and `scan`, release gate `just release
+  <version>`; no environments, no deploy, no scheduled T4 yet. The path is the Atlas model
+  [docs/architecture/dev-flow](docs/architecture/dev-flow/atlas.yaml); change it in the commit that changes a tier.
+- Conformance: dev-flow
 
 ## Slow tests
 

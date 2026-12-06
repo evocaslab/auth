@@ -11,7 +11,7 @@ default_stages: [pre-commit]
 
 repos:
 -   repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.12
+    rev: 0.13.13
     hooks:
     -   id: uv-lock
 
@@ -177,11 +177,11 @@ repos:
         files: ^(Cargo\.(toml|lock)|deny\.toml)$
         pass_filenames: false
         stages: [pre-push]
-- repo: local
-  hooks:
-    - id: no-backlog-files
+-   repo: local
+    hooks:
+    -   id: no-backlog-files
       # Items live in the backlog hub: no docs/backlog item file in a commit (vendored by HQ).
-      name: no backlog item files
-      entry: uv run --script scripts/no_backlog_files.py
-      language: system
-      files: ^docs/backlog/B-[^/]*\.md$
+        name: no backlog item files
+        entry: uv run --script scripts/no_backlog_files.py
+        language: system
+        files: ^docs/backlog/B-[^/]*\.md$
