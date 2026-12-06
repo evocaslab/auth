@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "evocaslab-auth"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
