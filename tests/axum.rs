@@ -1,0 +1,240 @@
+//! The `axum` feature against a real router and a tiny fake authority.
+
+use auth::axum::{
+    AuthRejection, AuthenticateError, SessionAuthority, clear_session_cookie, ensure_stepped_up,
+    require_auth, resolve_session, session_cookie,
+};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{FromRequestParts, State};
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode};
+use axum::middleware::from_fn_with_state;
+use axum::response::{AppendHeaders, IntoResponse};
+use axum::routing::get;
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Session {
+    user: String,
+    stepped_up: bool,
+}
+
+#[derive(Clone)]
+struct Fake;
+
+impl SessionAuthority for Fake {
+    type Session = Session;
+    const COOKIE_NAME: &'static str = "sid";
+    const COOKIE_PATH: &'static str = "/";
+
+    fn idle_timeout(&self) -> time::Duration {
+        time::Duration::minutes(30)
+    }
+
+    async fn authenticate(&self, value: &str) -> Result<Option<Session>, AuthenticateError> {
+        // A real authority awaits its database here.
+        std::future::ready(match value {
+            "boom" => Err(AuthenticateError),
+            "plain" => Ok(Some(Session {
+                user: "ann".into(),
+                stepped_up: false,
+            })),
+            "fresh" => Ok(Some(Session {
+                user: "ann".into(),
+                stepped_up: true,
+            })),
+            _ => Ok(None),
+        })
+        .await
+    }
+
+    fn stepped_up(session: &Session) -> bool {
+        session.stepped_up
+    }
+}
+
+/// The app-side extractors the docs promise are ten lines each.
+struct CurrentUser(Session);
+struct StepUp(Session);
+
+impl FromRequestParts<Fake> for CurrentUser {
+    type Rejection = AuthRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Fake) -> Result<Self, AuthRejection> {
+        resolve_session(parts, state).await.map(Self)
+    }
+}
+
+impl FromRequestParts<Fake> for StepUp {
+    type Rejection = AuthRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Fake) -> Result<Self, AuthRejection> {
+        let session = resolve_session(parts, state).await?;
+        ensure_stepped_up::<Fake>(&session)?;
+        Ok(Self(session))
+    }
+}
+
+fn router() -> Router {
+    let protected = Router::new()
+        .route(
+            "/me",
+            get(|CurrentUser(s): CurrentUser| async move { s.user }),
+        )
+        .route("/agents", get(|StepUp(s): StepUp| async move { s.user }))
+        .route("/login", get(login))
+        .route("/state", get(|State(_): State<Fake>| async { "ok" }))
+        .layer(from_fn_with_state(Fake, require_auth::<Fake>));
+    Router::new()
+        .route(
+            "/open",
+            get(|CurrentUser(s): CurrentUser| async move { s.user }),
+        )
+        .merge(protected)
+        .with_state(Fake)
+}
+
+async fn login() -> impl IntoResponse {
+    let cookie = session_cookie::<Fake>("new-token", time::Duration::minutes(30));
+    (AppendHeaders([(SET_COOKIE, cookie.to_string())]), "in")
+}
+
+async fn call(uri: &str, cookie: Option<&str>) -> (StatusCode, Vec<String>, String) {
+    let mut request = Request::builder().uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(COOKIE, cookie);
+    }
+    let response = router()
+        .oneshot(request.body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let cookies = response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().expect("ascii").to_owned())
+        .collect();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (
+        status,
+        cookies,
+        String::from_utf8(body.to_vec()).expect("utf8"),
+    )
+}
+
+#[tokio::test]
+async fn no_cookie_is_401_and_a_live_cookie_is_200() {
+    let (status, cookies, body) = call("/me", None).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::UNAUTHORIZED, "not_authenticated")
+    );
+    assert_eq!(cookies.len(), 0);
+    let (status, _, body) = call("/me", Some("sid=plain")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ann"));
+    let (status, _, _) = call("/me", Some("sid=unknown")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call("/me", Some("other=plain")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn extractor_alone_works_without_the_middleware() {
+    let (status, cookies, body) = call("/open", Some("sid=plain")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ann"));
+    assert!(cookies.is_empty(), "no middleware, no refresh");
+}
+
+#[tokio::test]
+async fn a_failed_lookup_is_500() {
+    let (status, _, body) = call("/me", Some("sid=boom")).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+    );
+}
+
+#[tokio::test]
+async fn step_up_is_403_until_fresh() {
+    let (status, _, body) = call("/agents", Some("sid=plain")).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::FORBIDDEN, "step_up_required")
+    );
+    let (status, _, body) = call("/agents", Some("sid=fresh")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ann"));
+}
+
+#[tokio::test]
+async fn the_middleware_refreshes_the_cookie_once_with_the_attributes() {
+    let (status, cookies, _) = call("/me", Some("sid=plain")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cookies.len(), 1);
+    let cookie = &cookies[0];
+    assert!(cookie.starts_with("sid=plain"), "{cookie}");
+    for attribute in [
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+        "Path=/",
+        "Max-Age=1800",
+    ] {
+        assert!(cookie.contains(attribute), "{attribute} in {cookie}");
+    }
+}
+
+#[tokio::test]
+async fn a_handler_that_sets_the_cookie_is_not_refreshed_over() {
+    let (status, cookies, _) = call("/login", Some("sid=plain")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cookies.len(), 1);
+    assert!(cookies[0].starts_with("sid=new-token"), "{}", cookies[0]);
+}
+
+#[tokio::test]
+async fn a_rejection_sets_no_cookie() {
+    let (status, cookies, _) = call("/state", Some("sid=unknown")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(cookies.len(), 0);
+}
+
+#[test]
+fn the_clear_cookie_expires_at_once() {
+    let text = clear_session_cookie::<Fake>().to_string();
+    for attribute in [
+        "sid=;",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+        "Path=/",
+        "Max-Age=0",
+    ] {
+        assert!(text.contains(attribute), "{attribute} in {text}");
+    }
+}
+
+#[test]
+fn rejections_have_stable_status_and_code() {
+    assert_eq!(
+        AuthRejection::Unauthenticated.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        AuthRejection::StepUpRequired.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        AuthRejection::Internal.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(AuthRejection::StepUpRequired.code(), "step_up_required");
+}

@@ -23,9 +23,14 @@ qr = ["dep:qrcodegen"]
 # WebAuthn / FIDO2 security keys and passkeys as a second factor (`webauthn`); pulls in `webauthn_rp` (pure Rust,
 # RustCrypto) and `serde_json`.
 webauthn = ["dep:webauthn_rp", "dep:serde_json"]
+# axum 0.8 glue for a cookie session (`axum`: `SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers);
+# pulls in `axum` and `axum-extra` (cookie only). The crate stays axum-free by default.
+axum = ["dep:axum", "dep:axum-extra"]
 
 [dependencies]
 argon2 = "0.6.0"
+axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
+axum-extra = { version = "0.12.6", optional = true, default-features = false, features = ["cookie"] }
 chacha20poly1305 = "0.11.0"
 getrandom = "0.4.3"
 idna = "1.1.0"
@@ -51,8 +56,16 @@ tempfile = "3.27.0"
 # Software authenticator for the WebAuthn ceremony tests (signing side only).
 p256 = { version = "0.13", features = ["ecdsa"] }
 base64 = "0.23"
+# Router tests of the `axum` feature.
+tower = { version = "0.5.3", features = ["util"] }
+http-body-util = "0.1.5"
+tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 
 # The example uses the optional module.
+[[test]]
+name = "axum"
+required-features = ["axum"]
+
 [[example]]
 name = "second_factor"
 required-features = ["webauthn"]
