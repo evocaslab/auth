@@ -24,6 +24,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- Feature `axum` (off by default; pulls in `axum` 0.8 and `axum-extra` with `cookie`): `auth::axum`, the generic
+  part of a cookie-session login. The app implements `SessionAuthority` (cookie name and path, idle timeout,
+  `authenticate`, `stepped_up`); the module gives `resolve_session`, `ensure_stepped_up`, the
+  `require_auth::<A>` middleware (401 without a live session, sliding `Max-Age` refresh that leaves a handler's own
+  `Set-Cookie` alone), `session_cookie::<A>` / `clear_session_cookie::<A>` (`HttpOnly; Secure; SameSite=Strict`) and
+  `AuthRejection` (401 / 403 / 500 with stable codes). The app keeps its own `CurrentUser` / `StepUp` extractor types
+  (orphan rule), each a few lines around `resolve_session`.
 - `mail`: the content of the library's mails, no sending. `MailKind` (`VerifyEmail`, `Reset`, `SignIn`, `Invite`,
   `FactorChanged`, `NewDevice`); `render(kind, &Context)` gives `Rendered { subject, text, html }`: plain text, the
   same text escaped as HTML with one button, a subject of at most 78 characters with no secret, a footer naming the

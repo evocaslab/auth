@@ -62,7 +62,8 @@ assert!(hasher.verify("correct horse battery", &phc));
 ```
 
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
-`webauthn` module (pulls in `webauthn_rp`, `serde_json`).
+`webauthn` module (pulls in `webauthn_rp`, `serde_json`); `axum` adds the `axum` module, the generic cookie-session glue
+for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`).
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
 
