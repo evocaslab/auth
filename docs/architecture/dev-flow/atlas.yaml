@@ -1,0 +1,9 @@
+# This library's path from commit to release tag as an Atlas model (HQ practices/dev-flow.md, kind: library).
+# Hand-written; the generator that reads hooks, workflows and recipes is B-261206-dev-flow-atlas-diagram-dast-changelog.
+format: atlas/0
+workspace: dev-flow
+title: "auth dev flow: tiers and release gate"
+sources:
+  - {repo: evocaslab/auth, path: ., model: docs/architecture/dev-flow/}
+imports: []
+exports: []
