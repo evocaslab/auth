@@ -1,0 +1,6 @@
+id: rel
+kind: component
+name: "Release gate"
+tags: [tier, final]
+lane: Release
+description: "`just release <version> [push]` (`scripts/release/release.sh`): clean main, tag free and equal to Cargo.toml, a recorded gate pass for the tree, a CHANGELOG section, cargo-semver-checks, then the annotated tag `vX.Y.Z`; the `release` workflow makes the GitHub release. A bad release is superseded by the next patch."

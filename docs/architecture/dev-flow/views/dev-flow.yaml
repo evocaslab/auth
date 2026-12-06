@@ -1,0 +1,6 @@
+id: dev-flow
+title: "Commit to release tag: tiers T0 to T2 and the release gate"
+include: ["kind = component"]
+style: flow
+direction: LR
+legend: true
