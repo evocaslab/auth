@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-11-29.
+Reviewed against the code on 2026-12-06.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, keeps no state and reads
@@ -55,6 +55,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | --- | --- | --- |
 | `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
 | `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn_rp`, `serde_json` |
+| `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
 
 Flows and states: [sign-in](docs/architecture/flows/sign-in.md), [passkey ceremonies](docs/architecture/flows/passkey.md),
 [step-up](docs/architecture/flows/step-up.md), [second-factor states](docs/architecture/second-factor.md). No generated
@@ -85,6 +86,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
 | `src/webauthn.rs` | feature `webauthn`: `RelyingParty` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage and no clock |
+| `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
@@ -92,6 +94,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |
 | `tests/context_map.rs` | the context map below against `src/` |
 | `tests/architecture_pins.rs` | codemap, feature table and flow participants against the code |
 
@@ -123,7 +126,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
-| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail` | token, session, e-mail link, known device, mail |
+| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `axum` | token, session, e-mail link, known device, mail |
 <!-- context-map:end -->
 
 ## Vocabulary

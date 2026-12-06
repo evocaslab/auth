@@ -40,6 +40,8 @@
 
 mod hmac;
 
+#[cfg(feature = "axum")]
+pub mod axum;
 pub mod device;
 pub mod email;
 pub mod email_link;
