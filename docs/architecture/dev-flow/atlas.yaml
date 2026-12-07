@@ -2,7 +2,7 @@
 # Hand-written; the generator that reads hooks, workflows and recipes is B-261206-dev-flow-atlas-diagram-dast-changelog.
 format: atlas/0
 workspace: dev-flow
-title: "auth dev flow: tiers and release gate"
+title: "auth dev flow: tiers, nightly run and release gate"
 sources:
   - {repo: evocaslab/auth, path: ., model: docs/architecture/dev-flow/}
 imports: []

@@ -139,6 +139,9 @@ just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, s
 just release 0.3.0        # on a clean main with a green gate: tag v0.3.0 (add `push` to push it)
 ```
 
+`.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
+advisory shows up without a commit.
+
 The public API is the exported items, the cargo features and the config keys. `just q-semver` checks it against the
 last tag with `cargo-semver-checks`; `just release` runs it too. Tags are never moved or deleted.
 
