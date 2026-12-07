@@ -156,10 +156,10 @@ impl Key {
     #[must_use]
     pub fn subkey(&self, label: &str) -> Subkey {
         let mut sub = hmac::<Sha256>(&self.bytes, label.as_bytes());
-        let mut out = [0_u8; KEY_LEN];
-        out.copy_from_slice(&sub);
+        // Built in place from the MAC, so no second array holds the subkey; SHA-256 gives exactly `KEY_LEN` bytes.
+        let out = Subkey(std::array::from_fn(|i| sub[i]));
         sub.zeroize();
-        Subkey(out)
+        out
     }
 
     /// Encrypt `plaintext` under the subkey for `label`, bound to `aad`. Returns `nonce || ciphertext || tag`.
@@ -237,4 +237,20 @@ fn check_mode(path: &Path) -> Result<()> {
 #[expect(clippy::unnecessary_wraps, reason = "same signature as the unix check")]
 fn check_mode(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEY_LEN, Key};
+    use crate::random::hex;
+
+    /// Stored data depends on these bytes. The value is from OpenSSL's HMAC-SHA-256, not from this crate.
+    #[test]
+    fn subkey_is_hmac_sha256_of_the_label() {
+        let sub = Key::from_bytes([0x0b; KEY_LEN]).subkey("app:test:v1");
+        assert_eq!(
+            hex(sub.as_bytes()),
+            "98fc8b6f443d80535b257b97188cb1dfadd7becaf9af23643a755aaee82467e4"
+        );
+    }
 }
