@@ -75,6 +75,10 @@ This file holds only what is specific to this repo; it wins where the two differ
   T0 prek hooks, T1 `just q-gate-bg`, T2 `just q-check` plus CI `check` and `scan`, release gate `just release
   <version>`; no environments, no deploy, no scheduled T4 yet. The path is the Atlas model
   [docs/architecture/dev-flow](docs/architecture/dev-flow/atlas.yaml); change it in the commit that changes a tier.
+- A refusal at commit or landing is fixed at its cause on the branch, then run again. Never `--no-verify` or `SKIP=`,
+  never a hand-written push to main; a weakened gate needs a `Gate-change:` line.
+- WIP is committed and pushed to the work branch too. An unlanded or WIP branch merges `origin/main` first, then
+  continues, and lands only by the dev flow.
 - Conformance: dev-flow
 
 ## Slow tests
@@ -137,9 +141,8 @@ git worktree add -b <type>/<short-name> .worktrees/<short-name> origin/main
 - Branches: `feat/…`, `fix/…`, `chore/…`, `docs/…`. Worktrees stay in `.worktrees/` (gitignored).
 - Push every commit right away; work in progress goes to the work branch only. Never leave `main` ahead of
   `origin/main`.
-- Land when the gate is green: merge `origin/main` into the branch, then in the primary checkout
-  `git checkout main && git pull && git merge <branch> && git push origin main`, remove the worktree,
-  run `just git-cleanup`.
+- Land when the gate is green, only by the T2 step of the development flow, which merges `origin/main` first and
+  gates the merged tree; then remove the worktree and run `just git-cleanup`.
 - Do not land, and ask instead, when the user wants to review first or asked for a PR, the gate
   fails, a merge conflict was not trivial, or the change is hard to undo (data, secrets, CI, deploy).
 
