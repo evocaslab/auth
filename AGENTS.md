@@ -72,8 +72,8 @@ This file holds only what is specific to this repo; it wins where the two differ
   [practices/agent-instructions.md](https://github.com/evocaslab/hq/blob/main/practices/agent-instructions.md).
 - Conformance: edit-rule-present
 - Development flow (kind: library; [HQ dev-flow](https://github.com/evocaslab/hq/blob/main/practices/dev-flow.md)):
-  T0 prek hooks, T1 `just q-gate-bg`, T2 `just q-check` plus CI `check` and `scan`, release gate `just release
-  <version>`; no environments, no deploy, no scheduled T4 yet. The path is the Atlas model
+  T0 prek hooks, T1 `just q-gate-bg`, T2 `just q-check` plus CI `check` and `scan`, T4 the daily `nightly` workflow,
+  release gate `just release <version>`; no environments, no deploy, so no T3. The path is the Atlas model
   [docs/architecture/dev-flow](docs/architecture/dev-flow/atlas.yaml); change it in the commit that changes a tier.
 - A refusal at commit or landing is fixed at its cause on the branch, then run again. Never `--no-verify` or `SKIP=`,
   never a hand-written push to main; a weakened gate needs a `Gate-change:` line.

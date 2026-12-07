@@ -1,0 +1,6 @@
+id: t4
+kind: component
+name: "T4 nightly"
+tags: [tier, final]
+lane: Nightly
+description: "The `nightly` workflow, daily on main: `just q-check` again (cargo deny reads the current advisories) and `just q-secrets` (gitleaks over the whole history). Blocks nothing; a red run is fixed first."
