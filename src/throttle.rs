@@ -103,6 +103,10 @@ impl Throttle {
         if times.len() >= self.max_attempts {
             let oldest = times.iter().copied().min().unwrap_or(now);
             times.push(now);
+            // Keep the newest `max_attempts` only: hammering still extends the wait, and one client
+            // cannot grow the list.
+            let excess = times.len().saturating_sub(self.max_attempts);
+            times.drain(..excess);
             return Err((oldest + self.window - now).max(Duration::seconds(1)));
         }
         times.push(now);
@@ -234,6 +238,16 @@ mod tests {
 
     fn t0() -> OffsetDateTime {
         OffsetDateTime::UNIX_EPOCH
+    }
+
+    #[test]
+    fn hammering_does_not_grow_a_key_and_still_extends_the_wait() {
+        let t = Throttle::new(3, Duration::minutes(1));
+        for second in 0..100 {
+            let _refused_or_not = t.check("k", t0() + Duration::seconds(second));
+        }
+        assert_eq!(lock(&t.attempts).by_key["k"].len(), 3);
+        assert!(t.check("k", t0() + Duration::seconds(120)).is_err());
     }
 
     #[test]
