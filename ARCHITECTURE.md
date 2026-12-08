@@ -56,6 +56,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
 | `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn-rs-core`, `p256`, `p384`, `url`, `serde`, `serde_json` |
 | `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
+| `testkit` | the `testkit` module: attack checks an app runs against its own sign-in routes | nothing |
 
 Flows and states: [sign-in](docs/architecture/flows/sign-in.md), [passkey ceremonies](docs/architecture/flows/passkey.md),
 [step-up](docs/architecture/flows/step-up.md), [second-factor states](docs/architecture/second-factor.md). No generated
@@ -85,12 +86,15 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/federation.rs` | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in` -> `Decision`, `may_link`, `may_unlink`, `assurance` -> `Assurance`; no protocol, pure |
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
+| `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
 | `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs` |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
+| `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
+| `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
 | `tests/properties.rs` | parsers of client text never panic and round-trip |
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
@@ -137,7 +141,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `axum` | token, session, e-mail link, known device, mail |
-| flow | `sign_in` | pending sign-in, second step |
+| flow | `sign_in`, `testkit` | pending sign-in, second step |
 <!-- context-map:end -->
 
 ## Vocabulary

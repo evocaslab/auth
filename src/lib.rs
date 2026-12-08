@@ -57,6 +57,8 @@ pub mod second_factor;
 pub mod secret;
 pub mod sign_in;
 pub mod step_up;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod throttle;
 pub mod token;
 pub mod totp;
