@@ -35,10 +35,10 @@ fn mersenne(bits: u32) -> BoxedUint {
     BoxedUint::from_be_slice_vartime(&bytes)
 }
 
-/// An RSA key (2407 bits) from three published Mersenne primes: worthless as a key, reproducible, and a valid
-/// signer. Three, because `rsa` refuses two primes this unbalanced.
-fn rsa_signing() -> pkcs1v15::SigningKey<Sha256> {
-    let primes = vec![mersenne(521), mersenne(607), mersenne(1279)];
+/// An RSA key from published Mersenne primes: worthless as a key, reproducible, and a valid signer. More than two,
+/// because `rsa` refuses two primes this unbalanced. The modulus has as many bits as the exponents add up to.
+fn rsa_signing(exponents: &[u32]) -> pkcs1v15::SigningKey<Sha256> {
+    let primes = exponents.iter().copied().map(mersenne).collect();
     let key = PrivateKey::from_primes(primes, BoxedUint::from(65_537_u32)).unwrap();
     pkcs1v15::SigningKey::<Sha256>::new(key)
 }
@@ -74,8 +74,16 @@ impl Authenticator {
         Self::with(Signing::Es384(key), seed)
     }
 
+    /// A 2407-bit key: the one of the stored row.
     pub fn rs256(seed: u8) -> Self {
-        Self::with(Signing::Rs256(Box::new(rsa_signing())), seed)
+        let key = rsa_signing(&[521, 607, 1279]);
+        Self::with(Signing::Rs256(Box::new(key)), seed)
+    }
+
+    /// A key with the 256-byte modulus a new enrolment must have.
+    pub fn rs256_2048(seed: u8) -> Self {
+        let key = rsa_signing(&[31, 127, 607, 1279]);
+        Self::with(Signing::Rs256(Box::new(key)), seed)
     }
 
     pub fn ed25519(seed: u8) -> Self {
@@ -134,15 +142,17 @@ impl Authenticator {
         }
     }
 
-    fn client_data(kind: &str, options: &Value, origin: &str) -> Vec<u8> {
-        json!({
+    fn client_data(kind: &str, options: &Value, extra: &Value) -> Vec<u8> {
+        let mut client = json!({
             "type": kind,
             "challenge": options["challenge"],
-            "origin": origin,
+            "origin": ORIGIN,
             "crossOrigin": false,
-        })
-        .to_string()
-        .into_bytes()
+        });
+        for (name, value) in extra.as_object().unwrap() {
+            client[name.as_str()] = value.clone();
+        }
+        client.to_string().into_bytes()
     }
 
     /// The browser's `credential.toJSON()` for `navigator.credentials.create()`, attestation `none`.
@@ -152,6 +162,18 @@ impl Authenticator {
         flags: u8,
         transports: &[&str],
         attachment: Option<&str>,
+    ) -> String {
+        self.register_with_client(options, flags, transports, attachment, &json!({}))
+    }
+
+    /// [`Self::register`] with `extra` members laid over the client data.
+    pub fn register_with_client(
+        &self,
+        options: &str,
+        flags: u8,
+        transports: &[&str],
+        attachment: Option<&str>,
+        extra: &Value,
     ) -> String {
         let options: Value = serde_json::from_str(options).unwrap();
         let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
@@ -176,7 +198,7 @@ impl Authenticator {
             "rawId": B64.encode(&self.id),
             "type": "public-key",
             "response": {
-                "clientDataJSON": B64.encode(Self::client_data("webauthn.create", &options, ORIGIN)),
+                "clientDataJSON": B64.encode(Self::client_data("webauthn.create", &options, extra)),
                 "attestationObject": B64.encode(attestation),
                 "transports": transports,
             },
@@ -197,8 +219,20 @@ impl Authenticator {
         user_handle: Option<&[u8]>,
         flags: u8,
     ) -> String {
+        self.assert_with_client(options, counter, user_handle, flags, &json!({}))
+    }
+
+    /// [`Self::assert`] with `extra` members laid over the client data before it is signed.
+    pub fn assert_with_client(
+        &self,
+        options: &str,
+        counter: u32,
+        user_handle: Option<&[u8]>,
+        flags: u8,
+        extra: &Value,
+    ) -> String {
         let options: Value = serde_json::from_str(options).unwrap();
-        let client_data = Self::client_data("webauthn.get", &options, ORIGIN);
+        let client_data = Self::client_data("webauthn.get", &options, extra);
         let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
         auth_data.push(flags);
         auth_data.extend(counter.to_be_bytes());

@@ -1,6 +1,7 @@
 ---
 id: 0001-webauthn-webauthn-rp
-status: accepted
+status: superseded
+superseded_by: 0002-webauthn-webauthn-rs-core
 date: 2026-11-02
 reopen_when: webauthn_rp stops being maintained, a consumer needs device attestation, or webauthn-rs builds without OpenSSL under a licence deny.toml allows
 ---

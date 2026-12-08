@@ -1,6 +1,6 @@
 //! WebAuthn / FIDO2 security keys and passkeys as a second factor (feature `webauthn`).
 //!
-//! A thin, storage-agnostic layer over [`webauthn_rp`] (chosen in `docs/decisions/`): the ceremonies
+//! A thin, storage-agnostic layer over [`webauthn_rs_core`] (chosen in `docs/decisions/`): the ceremonies
 //! speak the W3C JSON dictionaries a browser's `PublicKeyCredential.parseCreationOptionsFromJSON` /
 //! `parseRequestOptionsFromJSON` and `toJSON()` use, so the page needs no library. The crate owns no
 //! database: the app implements [`CredentialStore`] and [`CeremonyStore`] over its own tables.
@@ -10,12 +10,13 @@
 //!   so one authenticator is not enrolled twice.
 //! - **Second factor, not login**: authentication asks for a credential of *this* user (the password
 //!   step names the user). User verification is `discouraged`, as the spec recommends when a password
-//!   came first; attestation is `none`.
-//! - **Replay and clones**: a ceremony is single use ([`CeremonyStore::take`]); the signature counter
-//!   must grow when it is non-zero, else the login fails ([`Error::WebAuthn`]); the new state is saved
-//!   with a compare-and-set ([`CredentialStore::update_state`]) so two parallel logins cannot both win.
-//! - **Time**: the underlying crate checks the ceremony timeout against the system clock; `now` only
-//!   stamps `created_at` / `last_used_at`.
+//!   came first; attestation is `none`. A passkey used here must still verify the user.
+//! - **Replay and clones**: a ceremony is single use ([`CeremonyStore::take`]), tied to its kind and
+//!   user; the signature counter must grow when it is non-zero, else the login fails
+//!   ([`Error::WebAuthn`]); the new state is saved with a compare-and-set
+//!   ([`CredentialStore::update_state`]) so two parallel logins cannot both win.
+//! - **Time**: a ceremony expires after five minutes of the system clock; `now` only stamps
+//!   `created_at` / `last_used_at`.
 //!
 //! - **Passwordless passkeys** (opt-in, separate ceremonies): `start_passkey_registration` asks for a
 //!   *discoverable* (resident) credential with user verification required; `start_passwordless` /
@@ -27,42 +28,49 @@
 //!   ([`Credential::discoverable`]); a second-factor key never signs in alone. Whether an account may
 //!   turn passwordless on (two passkeys) and may drop one is decided in [`crate::second_factor`].
 //!
+//! # Stored rows
+//!
+//! New credentials are ES256, ES384 or RS256. Rows written by 0.6.0 and older sign in unchanged, except
+//! Ed25519 ones: they give [`Error::UnsupportedCredential`] and the user enrols the key again. The first
+//! byte of [`Credential::public_key`] tells the encodings apart: `0x00` old Ed25519, `0x01` to `0x03` old,
+//! `0x81` to `0x83` current. Nothing needs converting; a consumer that wants one encoding calls
+//! [`upgrade_public_key`] per row, and counts rows by that byte (`PostgreSQL`:
+//! `SELECT get_byte(public_key, 0), count(*) FROM credential GROUP BY 1`; `SQLite`:
+//! `SELECT hex(substr(public_key, 1, 1)), count(*) FROM credential GROUP BY 1`). Older versions of this
+//! crate cannot read the current encoding.
+//!
 //! Flow: `start_registration` -> browser `navigator.credentials.create()` -> `finish_registration`;
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
-//! `examples/webauthn.rs`.
+//! `examples/second_factor.rs`.
+
+mod stored;
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
-use webauthn_rp::bin::{Decode, Encode};
-use webauthn_rp::request::auth::AuthenticationVerificationOptions;
-use webauthn_rp::request::auth::{
-    AllowedCredentials, DiscoverableCredentialRequestOptions,
-    NonDiscoverableCredentialRequestOptions,
-};
-use webauthn_rp::request::register::{
-    CoseAlgorithmIdentifier, PublicKeyCredentialUserEntity, RegistrationVerificationOptions,
-    UserHandle64, Username,
-};
-use webauthn_rp::request::{
-    AsciiDomain, Credentials as _, DomainOrigin, PublicKeyCredentialDescriptor, RpId,
-    TimedCeremony as _,
-};
-use webauthn_rp::response::auth::error::AuthCeremonyErr;
-use webauthn_rp::response::register::{DynamicState, StaticState};
-use webauthn_rp::response::{AuthTransports, CredentialId};
-use webauthn_rp::{
-    AuthenticatedCredential, DiscoverableAuthentication64, DiscoverableAuthenticationServerState,
-    NonDiscoverableAuthentication64, NonDiscoverableAuthenticationServerState, Registration,
-    RegistrationServerState,
+use url::{Host, Url};
+use webauthn_rs_core::WebauthnCore;
+use webauthn_rs_core::error::WebauthnError;
+use webauthn_rs_core::proto::{
+    AllowCredentials, AttestationConveyancePreference, AuthenticationState, COSEAlgorithm,
+    CollectedClientData, CredProtect, CredentialProtectionPolicy, PublicKeyCredential,
+    RegisterPublicKeyCredential, RegistrationState, RequestRegistrationExtensions,
+    UserVerificationPolicy,
 };
 
 use crate::{Error, Result};
 
 /// Bytes in a [`UserHandle`] (the spec's recommended size).
 pub const USER_HANDLE_LEN: usize = 64;
+
+/// How long a started ceremony may be finished, also the browser's `timeout`.
+const CEREMONY: Duration = Duration::from_secs(300);
 
 /// The stable, opaque, random per-user id WebAuthn binds credentials to. Not secret, but never a
 /// value that identifies the person (no e-mail, no row id).
@@ -92,10 +100,6 @@ impl UserHandle {
     pub fn as_bytes(&self) -> &[u8; USER_HANDLE_LEN] {
         &self.0
     }
-
-    fn to_rp(&self) -> UserHandle64 {
-        UserHandle64::decode(self.0).unwrap_or_else(|never| match never {})
-    }
 }
 
 /// Who is registering: what the authenticator shows in its account picker.
@@ -103,9 +107,9 @@ impl UserHandle {
 pub struct UserInfo<'a> {
     /// The user's handle ([`UserHandle::generate`] at the first registration, then the stored one).
     pub handle: &'a UserHandle,
-    /// Account name (login name or e-mail); must satisfy the PRECIS username profile.
+    /// Account name (login name or e-mail); not empty, no control characters.
     pub name: &'a str,
-    /// Display name, if any.
+    /// Display name, if any; the same rule.
     pub display_name: Option<&'a str>,
 }
 
@@ -121,7 +125,7 @@ pub struct Credential {
     pub label: String,
     /// Transport hints for the browser, as a bit set (opaque).
     pub transports: u8,
-    /// Public key and static extension state (opaque).
+    /// Public key (opaque; see the module doc for its encodings).
     pub public_key: Vec<u8>,
     /// Signature counter, flags and attachment (opaque, 7 bytes); changes at every login.
     pub state: Vec<u8>,
@@ -138,10 +142,22 @@ impl Credential {
     /// The authenticator's signature counter (0 when it keeps none, as passkeys synced between devices).
     #[must_use]
     pub fn sign_count(&self) -> u32 {
-        <[u8; 7]>::try_from(self.state.as_slice())
-            .ok()
-            .and_then(|raw| DynamicState::decode(raw).ok())
-            .map_or(0, |state| state.sign_count)
+        stored::State::decode(&self.state).map_or(0, |state| state.counter)
+    }
+}
+
+/// Rewrite a [`Credential::public_key`] stored by 0.6.0 or older in the current encoding. `Ok(None)` when it
+/// is current already. Optional: both encodings sign in. One-way: older versions cannot read the result.
+///
+/// # Errors
+///
+/// [`Error::UnsupportedCredential`] for an Ed25519 key, [`Error::WebAuthn`] for unreadable bytes.
+pub fn upgrade_public_key(public_key: &[u8]) -> Result<Option<Vec<u8>>> {
+    let decoded = stored::Stored::decode(public_key)?;
+    if decoded.old {
+        decoded.key.encode().map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -338,6 +354,9 @@ pub enum PasswordlessError {
     UserHandleMismatch,
     /// The credential is a second-factor key, not a passkey: it cannot sign in without a password.
     NotAPasskey,
+    /// The stored passkey is Ed25519, which is no longer supported: the user signs in another way and
+    /// enrols it again.
+    UnsupportedCredential,
     /// The authenticator did not verify the user (no PIN or biometric): possession alone is refused.
     UserVerificationMissing,
     /// The signature counter did not grow: a cloned authenticator.
@@ -353,6 +372,9 @@ impl Display for PasswordlessError {
             Self::UnknownCredential => f.write_str("passwordless refused: unknown credential"),
             Self::UserHandleMismatch => f.write_str("passwordless refused: wrong user handle"),
             Self::NotAPasskey => f.write_str("passwordless refused: not a passkey"),
+            Self::UnsupportedCredential => {
+                f.write_str("passwordless refused: unsupported credential, enrol it again")
+            }
             Self::UserVerificationMissing => {
                 f.write_str("passwordless refused: user verification missing")
             }
@@ -366,7 +388,10 @@ impl std::error::Error for PasswordlessError {}
 
 impl From<Error> for PasswordlessError {
     fn from(why: Error) -> Self {
-        Self::Refused(why)
+        match why {
+            Error::UnsupportedCredential => Self::UnsupportedCredential,
+            other => Self::Refused(other),
+        }
     }
 }
 
@@ -385,6 +410,26 @@ const TAG_PASSKEY_REGISTRATION: u8 = b'P';
 const TAG_AUTHENTICATION: u8 = b'A';
 const TAG_PASSWORDLESS: u8 = b'D';
 
+/// What a [`CeremonyStore`] holds, after the tag byte that names the kind of ceremony.
+#[derive(Serialize, Deserialize)]
+struct Pending<T> {
+    /// Unix seconds.
+    expires: u64,
+    /// The user the ceremony was started for; none for passwordless.
+    owner: Option<Vec<u8>>,
+    /// The credential ids a second-factor ceremony asked for.
+    allowed: Vec<Vec<u8>>,
+    /// The library's own state: challenge and policy.
+    state: T,
+}
+
+/// The browser's answer: the typed credential, and the two members read from the raw JSON.
+struct Answer<T> {
+    credential: T,
+    transports: u8,
+    attachment: u8,
+}
+
 fn refused(why: impl Display) -> Error {
     Error::WebAuthn(why.to_string())
 }
@@ -393,12 +438,142 @@ fn store_failed(why: impl Display) -> Error {
     Error::Store(why.to_string())
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(u64::MAX, |d| d.as_secs())
+}
+
+fn ceremony_key(challenge: &[u8]) -> [u8; 16] {
+    let digest = Sha256::digest(challenge);
+    let mut key = [0; 16];
+    for (to, from) in key.iter_mut().zip(digest.iter()) {
+        *to = *from;
+    }
+    key
+}
+
+fn put_pending<S: CeremonyStore, T: Serialize>(
+    ceremonies: &mut S,
+    tag: u8,
+    challenge: &[u8],
+    owner: Option<&UserHandle>,
+    allowed: Vec<Vec<u8>>,
+    state: T,
+) -> Result<()> {
+    let expires = unix_now().saturating_add(CEREMONY.as_secs());
+    let pending = Pending {
+        expires,
+        owner: owner.map(|u| u.as_bytes().to_vec()),
+        allowed,
+        state,
+    };
+    let mut bytes = vec![tag];
+    bytes.extend(serde_json::to_vec(&pending).map_err(refused)?);
+    let at = i64::try_from(expires)
+        .ok()
+        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
+        .ok_or_else(|| refused("system clock out of range"))?;
+    ceremonies
+        .put(ceremony_key(challenge), bytes, at)
+        .map_err(store_failed)
+}
+
+/// Take the pending ceremony the browser's challenge names (single use), of this kind, not expired.
+fn take_pending<S: CeremonyStore, T: DeserializeOwned>(
+    ceremonies: &mut S,
+    tag: u8,
+    client_data_json: &[u8],
+    wrong_kind: &str,
+) -> Result<Pending<T>> {
+    let client: CollectedClientData = serde_json::from_slice(client_data_json).map_err(refused)?;
+    let raw = ceremonies
+        .take(&ceremony_key(client.challenge.as_slice()))
+        .map_err(store_failed)?
+        .ok_or_else(|| refused("unknown or used ceremony"))?;
+    let body = raw
+        .strip_prefix(&[tag])
+        .ok_or_else(|| refused(wrong_kind))?;
+    let pending: Pending<T> =
+        serde_json::from_slice(body).map_err(|_| refused("ceremony state is corrupt"))?;
+    if unix_now() > pending.expires {
+        return Err(refused("ceremony expired"));
+    }
+    // No framed ceremonies. The library does not refuse `crossOrigin` at login, so this is the check.
+    if client.cross_origin == Some(true) || client.unknown_keys.contains_key("topOrigin") {
+        return Err(refused("framed ceremony"));
+    }
+    Ok(pending)
+}
+
+/// Parse `credential.toJSON()`. The client's extension outputs are unsigned and unused, and transport
+/// names are read as text so that none is lost.
+fn answer<T: DeserializeOwned>(response: &[u8]) -> Result<Answer<T>> {
+    let mut value: Value = serde_json::from_slice(response).map_err(refused)?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| refused("response is not a JSON object"))?;
+    object.remove("clientExtensionResults");
+    object.remove("extensions");
+    let attachment = match object
+        .get("authenticatorAttachment")
+        .and_then(Value::as_str)
+    {
+        Some("platform") => 1,
+        Some("cross-platform") => 2,
+        _ => 0,
+    };
+    let transports = object
+        .get_mut("response")
+        .and_then(Value::as_object_mut)
+        .and_then(|inner| inner.remove("transports"))
+        .and_then(|list| {
+            list.as_array().map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .fold(0, |bits, name| bits | stored::transport_bit(name))
+            })
+        })
+        .unwrap_or(0);
+    Ok(Answer {
+        credential: serde_json::from_value(value).map_err(refused)?,
+        transports,
+        attachment,
+    })
+}
+
+/// The `allowCredentials` / `excludeCredentials` entry of a stored row.
+fn descriptor(c: &Credential) -> Result<Value> {
+    let plain = AllowCredentials {
+        type_: "public-key".to_owned(),
+        id: c.id.clone(),
+        transports: None,
+    };
+    let mut value = serde_json::to_value(plain).map_err(refused)?;
+    value["transports"] = json!(stored::transport_names(c.transports)?);
+    Ok(value)
+}
+
+fn is_unsupported(c: &Credential) -> bool {
+    matches!(
+        stored::Stored::decode(&c.public_key),
+        Err(Error::UnsupportedCredential)
+    )
+}
+
+/// What a verified assertion changes in a stored row.
+struct Verified {
+    state: Vec<u8>,
+    counter_unsupported: bool,
+}
+
 /// The relying party: the registrable domain credentials are scoped to, and the origins a browser may
 /// report. Build once at startup.
 #[derive(Clone, Debug)]
 pub struct RelyingParty {
-    id: RpId,
-    origins: Vec<String>,
+    id: String,
+    origins: Vec<Url>,
 }
 
 impl RelyingParty {
@@ -410,9 +585,18 @@ impl RelyingParty {
     ///
     /// [`Error::WebAuthn`] if `rp_id` is not a valid ASCII domain.
     pub fn new(rp_id: &str) -> Result<Self> {
-        let domain = AsciiDomain::try_from(rp_id.to_owned()).map_err(refused)?;
+        let id = rp_id.to_ascii_lowercase();
+        let labels = id
+            .strip_suffix('.')
+            .unwrap_or(&id)
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63);
+        let domain = matches!(Host::parse(&id), Ok(Host::Domain(parsed)) if parsed == id);
+        if !(id.is_ascii() && labels && domain) {
+            return Err(refused("the RP id is not a valid ASCII domain"));
+        }
         Ok(Self {
-            id: RpId::Domain(domain),
+            id,
             origins: Vec::new(),
         })
     }
@@ -422,21 +606,45 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
-    /// [`Error::WebAuthn`] if one is not an origin.
+    /// [`Error::WebAuthn`] unless each is an `http` or `https` URL with a host and no path, query,
+    /// fragment or user name.
     pub fn with_origins(mut self, origins: &[&str]) -> Result<Self> {
-        for origin in origins {
-            DomainOrigin::try_from(*origin).map_err(refused)?;
-        }
-        self.origins = origins.iter().map(|o| (*o).to_owned()).collect();
+        self.origins = origins
+            .iter()
+            .map(|text| {
+                let url = Url::parse(text).map_err(refused)?;
+                let origin_only = matches!(url.scheme(), "http" | "https")
+                    && url.has_host()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none();
+                if origin_only {
+                    Ok(url)
+                } else {
+                    Err(refused("not an origin"))
+                }
+            })
+            .collect::<Result<_>>()?;
         Ok(self)
     }
 
-    fn parsed_origins(&self) -> Vec<DomainOrigin<'_, '_>> {
-        // validated in `with_origins`
-        self.origins
-            .iter()
-            .filter_map(|o| DomainOrigin::try_from(o.as_str()).ok())
-            .collect()
+    /// The protocol checks, configured: exact origins, no subdomain or port wildcards.
+    fn core(&self) -> Result<WebauthnCore> {
+        let origins = if self.origins.is_empty() {
+            vec![Url::parse(&format!("https://{}", self.id)).map_err(refused)?]
+        } else {
+            self.origins.clone()
+        };
+        Ok(WebauthnCore::new_unsafe_experts_only(
+            &self.id,
+            &self.id,
+            origins,
+            CEREMONY,
+            Some(false),
+            Some(false),
+        ))
     }
 
     /// Begin registering a security key or passkey for a logged-in user. Returns the JSON for
@@ -490,44 +698,85 @@ impl RelyingParty {
         C: CredentialStore,
         S: CeremonyStore,
     {
-        let existing = credentials.list(user.handle).map_err(store_failed)?;
+        let unusable = |name: &str| name.is_empty() || name.chars().any(char::is_control);
+        if unusable(user.name) || user.display_name.is_some_and(unusable) {
+            return Err(refused("unusable user name"));
+        }
+        // An unsupported row is not excluded, so that the same authenticator can be enrolled again.
+        let mut existing = credentials.list(user.handle).map_err(store_failed)?;
+        existing.retain(|c| !is_unsupported(c));
         let exclude = existing
             .iter()
             .map(descriptor)
             .collect::<Result<Vec<_>>>()?;
-        let handle = user.handle.to_rp();
-        let entity = PublicKeyCredentialUserEntity {
-            name: Username::try_from(user.name).map_err(refused)?,
-            id: &handle,
-            display_name: user
-                .display_name
-                .map(webauthn_rp::request::register::Nickname::try_from)
-                .transpose()
-                .map_err(refused)?,
-        };
-        let mut options = if passkey {
-            webauthn_rp::PublicKeyCredentialCreationOptions::passkey(&self.id, entity, exclude)
+
+        let (verification, extensions) = if passkey {
+            let protect = CredProtect {
+                credential_protection_policy: CredentialProtectionPolicy::UserVerificationRequired,
+                enforce_credential_protection_policy: Some(true),
+            };
+            (
+                UserVerificationPolicy::Required,
+                RequestRegistrationExtensions {
+                    cred_protect: Some(protect),
+                    uvm: None,
+                    cred_props: None,
+                    min_pin_length: None,
+                    hmac_create_secret: None,
+                },
+            )
         } else {
-            webauthn_rp::PublicKeyCredentialCreationOptions::second_factor(
-                &self.id, entity, exclude,
+            (
+                UserVerificationPolicy::Discouraged_DO_NOT_USE,
+                RequestRegistrationExtensions {
+                    cred_protect: None,
+                    uvm: None,
+                    cred_props: Some(true),
+                    min_pin_length: None,
+                    hmac_create_secret: None,
+                },
             )
         };
-        // No new Ed25519 keys: a stored one cannot be converted to `webauthn-rs`. ES256 comes first
-        // once EdDSA is gone. Keys already stored still sign in.
-        options.pub_key_cred_params = options
-            .pub_key_cred_params
-            .remove(CoseAlgorithmIdentifier::Eddsa);
-        let (server, client) = options.start_ceremony().map_err(refused)?;
-        let key = challenge_key(server.sent_challenge());
-        let expires = to_time(server.expiration());
-        let mut state = vec![if passkey {
+        let core = self.core()?;
+        let builder = core
+            .new_challenge_register_builder(
+                user.handle.as_bytes(),
+                user.name,
+                user.display_name.unwrap_or(user.name),
+            )
+            .map_err(refused)?
+            .attestation(AttestationConveyancePreference::None)
+            // Order is preference. No Ed25519.
+            .credential_algorithms(vec![
+                COSEAlgorithm::ES256,
+                COSEAlgorithm::ES384,
+                COSEAlgorithm::RS256,
+            ])
+            .user_verification_policy(verification)
+            .require_resident_key(passkey)
+            .exclude_credentials(Some(existing.iter().map(|c| c.id.clone()).collect()))
+            .extensions(Some(extensions));
+        let (challenge, state) = core.generate_challenge_register(builder).map_err(refused)?;
+
+        let mut options = serde_json::to_value(&challenge.public_key).map_err(refused)?;
+        options["excludeCredentials"] = Value::Array(exclude);
+        if user.display_name.is_none() {
+            options["user"]["displayName"] = json!("");
+        }
+        let tag = if passkey {
             TAG_PASSKEY_REGISTRATION
         } else {
             TAG_REGISTRATION
-        }];
-        state.extend(server.encode().map_err(refused)?);
-        ceremonies.put(key, state, expires).map_err(store_failed)?;
-        serde_json::to_string(&client).map_err(refused)
+        };
+        put_pending(
+            ceremonies,
+            tag,
+            challenge.public_key.challenge.as_slice(),
+            Some(user.handle),
+            Vec::new(),
+            state,
+        )?;
+        serde_json::to_string(&options).map_err(refused)
     }
 
     /// Finish registration with the browser's `credential.toJSON()` text and save the credential.
@@ -612,38 +861,37 @@ impl RelyingParty {
         } else {
             TAG_REGISTRATION
         };
-        let registration = Registration::from_json_relaxed(response).map_err(refused)?;
-        let key = challenge_key(registration.challenge_relaxed().map_err(refused)?);
-        let raw = ceremonies
-            .take(&key)
-            .map_err(store_failed)?
-            .ok_or_else(|| refused("unknown or used ceremony"))?;
-        let body = raw
-            .strip_prefix(&[tag])
-            .ok_or_else(|| refused("not a registration ceremony of this kind"))?;
-        let server = RegistrationServerState::<USER_HANDLE_LEN>::decode(body).map_err(refused)?;
-        let origins = self.parsed_origins();
-        let options = RegistrationVerificationOptions::<DomainOrigin<'_, '_>, DomainOrigin<'_, '_>> {
-            allowed_origins: &origins,
-            ..RegistrationVerificationOptions::default()
-        };
-        let registered = server
-            .verify(&self.id, &registration, &options)
-            .map_err(refused)?;
-        let (id, transports, owner, static_state, dynamic_state, _meta) = registered.as_parts();
-        if owner.as_ref() != user.as_bytes().as_slice() {
+        let answer: Answer<RegisterPublicKeyCredential> = answer(response)?;
+        let pending: Pending<RegistrationState> = take_pending(
+            ceremonies,
+            tag,
+            answer.credential.response.client_data_json.as_slice(),
+            "not a registration ceremony of this kind",
+        )?;
+        if pending.owner.as_deref() != Some(user.as_bytes().as_slice()) {
             return Err(refused("ceremony belongs to another user"));
         }
+        let registered = self
+            .core()?
+            .register_credential(&answer.credential, &pending.state, None)
+            .map_err(refused)?;
+        if !stored::CREDENTIAL_ID.contains(&registered.cred_id.len()) {
+            return Err(refused("unusable credential id"));
+        }
+        let state = stored::State {
+            user_verified: registered.user_verified,
+            backup_eligible: registered.backup_eligible,
+            backed_up: registered.backup_state,
+            counter: registered.counter,
+            attachment: answer.attachment,
+        };
         let credential = Credential {
-            id: id.as_ref().to_vec(),
+            id: registered.cred_id.clone(),
             user: user.clone(),
             label: label.trim().chars().take(80).collect(),
-            transports: transports.encode().unwrap_or_else(|never| match never {}),
-            public_key: static_state.encode().unwrap_or_else(|never| match never {}),
-            state: dynamic_state
-                .encode()
-                .unwrap_or_else(|never| match never {})
-                .to_vec(),
+            transports: answer.transports,
+            public_key: stored::PublicKey::from_cose(&registered.cred)?.encode()?,
+            state: state.encode(),
             created_at: now,
             last_used_at: None,
             discoverable: passkey,
@@ -659,7 +907,8 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
-    /// [`Error::WebAuthn`] if the user has no credential, [`Error::Store`] if a store failed.
+    /// [`Error::WebAuthn`] if the user has no credential, [`Error::UnsupportedCredential`] if every one
+    /// of them is, [`Error::Store`] if a store failed.
     pub fn start_authentication<C, S>(
         &self,
         credentials: &C,
@@ -674,21 +923,84 @@ impl RelyingParty {
         if stored.is_empty() {
             return Err(refused("user has no credential"));
         }
-        let mut allowed = AllowedCredentials::with_capacity(stored.len());
-        for c in &stored {
-            allowed.push(descriptor(c)?.into());
+        if stored.iter().all(is_unsupported) {
+            return Err(Error::UnsupportedCredential);
         }
-        let (server, client) =
-            NonDiscoverableCredentialRequestOptions::second_factor(&self.id, allowed)
-                .map_err(refused)?
-                .start_ceremony()
-                .map_err(refused)?;
-        let key = challenge_key(server.sent_challenge());
-        let expires = to_time(server.expiration());
-        let mut state = vec![TAG_AUTHENTICATION];
-        state.extend(server.encode().map_err(refused)?);
-        ceremonies.put(key, state, expires).map_err(store_failed)?;
-        serde_json::to_string(&client).map_err(refused)
+        let allow = stored.iter().map(descriptor).collect::<Result<Vec<_>>>()?;
+        self.start_assertion(
+            ceremonies,
+            TAG_AUTHENTICATION,
+            UserVerificationPolicy::Discouraged_DO_NOT_USE,
+            Some(user),
+            stored.into_iter().map(|c| c.id).collect(),
+            allow,
+        )
+    }
+
+    fn start_assertion<S: CeremonyStore>(
+        &self,
+        ceremonies: &mut S,
+        tag: u8,
+        verification: UserVerificationPolicy,
+        owner: Option<&UserHandle>,
+        allowed: Vec<Vec<u8>>,
+        allow: Vec<Value>,
+    ) -> Result<String> {
+        let core = self.core()?;
+        let builder = core
+            .new_challenge_authenticate_builder(Vec::new(), Some(verification))
+            .map_err(refused)?;
+        let (challenge, state) = core
+            .generate_challenge_authenticate(builder)
+            .map_err(refused)?;
+        let mut options = serde_json::to_value(&challenge.public_key).map_err(refused)?;
+        options["allowCredentials"] = Value::Array(allow);
+        put_pending(
+            ceremonies,
+            tag,
+            challenge.public_key.challenge.as_slice(),
+            owner,
+            allowed,
+            state,
+        )?;
+        serde_json::to_string(&options).map_err(refused)
+    }
+
+    /// Check an assertion against a stored row: signature, challenge, origin, RP id, presence and user
+    /// verification, backup flags and counter. The inner error is the library's verdict. It does **not**
+    /// check the user handle: the callers do.
+    fn check_assertion(
+        &self,
+        row: &Credential,
+        answer: &Answer<PublicKeyCredential>,
+        state: &AuthenticationState,
+    ) -> Result<std::result::Result<Verified, WebauthnError>> {
+        let credential = stored::core_credential(row)?;
+        let before = stored::State::decode(&row.state)?;
+        let result = match self.core()?.authenticate_single_credential(
+            &answer.credential,
+            state,
+            &credential,
+        ) {
+            Ok(result) => result,
+            Err(why) => return Ok(Err(why)),
+        };
+        let after = stored::State {
+            // The registration's flag; a later login does not change it.
+            user_verified: before.user_verified,
+            backup_eligible: result.backup_eligible(),
+            backed_up: result.backup_state(),
+            counter: result.counter(),
+            attachment: if before.attachment == 0 {
+                answer.attachment
+            } else {
+                before.attachment
+            },
+        };
+        Ok(Ok(Verified {
+            state: after.encode(),
+            counter_unsupported: before.counter == 0 && after.counter == 0,
+        }))
     }
 
     /// Verify the browser's assertion (`credential.toJSON()`) for `user`, then record the new counter.
@@ -697,7 +1009,8 @@ impl RelyingParty {
     ///
     /// [`Error::WebAuthn`] for a bad signature, wrong origin, unknown or foreign credential, an expired
     /// or reused ceremony, a counter that did not grow (a cloned key) or a parallel login that won the
-    /// race; [`Error::Store`] if a store failed. Count it as a wrong code against the lockout.
+    /// race; [`Error::UnsupportedCredential`] for a stored Ed25519 key; [`Error::Store`] if a store
+    /// failed. Count it as a wrong code against the lockout.
     pub fn finish_authentication<C, S>(
         &self,
         credentials: &mut C,
@@ -710,56 +1023,47 @@ impl RelyingParty {
         C: CredentialStore,
         S: CeremonyStore,
     {
-        let assertion =
-            NonDiscoverableAuthentication64::from_json_relaxed(response).map_err(refused)?;
-        let key = challenge_key(assertion.challenge_relaxed().map_err(refused)?);
-        let raw = ceremonies
-            .take(&key)
-            .map_err(store_failed)?
-            .ok_or_else(|| refused("unknown or used ceremony"))?;
-        let body = raw
-            .strip_prefix(&[TAG_AUTHENTICATION])
-            .ok_or_else(|| refused("not an authentication ceremony"))?;
-        let server = NonDiscoverableAuthenticationServerState::decode(body).map_err(refused)?;
-
+        let answer: Answer<PublicKeyCredential> = answer(response)?;
+        let assertion = &answer.credential;
+        let pending: Pending<AuthenticationState> = take_pending(
+            ceremonies,
+            TAG_AUTHENTICATION,
+            assertion.response.client_data_json.as_slice(),
+            "not an authentication ceremony",
+        )?;
         let stored = credentials
             .list(user)
             .map_err(store_failed)?
             .into_iter()
-            .find(|c| c.id == assertion.raw_id().as_ref())
+            .find(|c| c.id == assertion.raw_id && &c.user == user)
             .ok_or_else(|| refused("credential does not belong to this user"))?;
-        let handle = user.to_rp();
-        let static_state = StaticState::decode(stored.public_key.as_slice()).map_err(refused)?;
-        let dynamic_state = <[u8; 7]>::try_from(stored.state.as_slice())
-            .map_err(|_| refused("stored state is corrupt"))
-            .and_then(|raw| DynamicState::decode(raw).map_err(refused))?;
-        let id = CredentialId::<Vec<u8>>::decode(stored.id.clone()).map_err(refused)?;
-        let mut cred =
-            AuthenticatedCredential::new((&id).into(), &handle, static_state, dynamic_state)
-                .map_err(refused)?;
-
-        let origins = self.parsed_origins();
-        let options =
-            AuthenticationVerificationOptions::<DomainOrigin<'_, '_>, DomainOrigin<'_, '_>> {
-                allowed_origins: &origins,
-                ..AuthenticationVerificationOptions::default()
-            };
-        server
-            .verify(&self.id, &assertion, &mut cred, &options)
+        if pending.owner.as_deref() != Some(user.as_bytes().as_slice()) {
+            return Err(refused("ceremony belongs to another user"));
+        }
+        if !pending.allowed.contains(&stored.id) {
+            return Err(refused("credential was not asked for"));
+        }
+        // A non-discoverable key may send no handle; one it sends must name the owner.
+        if assertion
+            .response
+            .user_handle
+            .as_ref()
+            .is_some_and(|handle| handle.as_slice() != stored.user.as_bytes())
+        {
+            return Err(refused("wrong user handle"));
+        }
+        let verified = self
+            .check_assertion(&stored, &answer, &pending.state)?
             .map_err(refused)?;
-        let new_state = cred
-            .dynamic_state()
-            .encode()
-            .unwrap_or_else(|never| match never {});
         // Always write: a counter-less authenticator leaves the state unchanged, but `last_used_at` moves.
         let won = credentials
-            .update_state(&stored.id, &stored.state, &new_state, now)
+            .update_state(&stored.id, &stored.state, &verified.state, now)
             .map_err(store_failed)?;
         if !won {
             return Err(refused("credential used by a parallel login"));
         }
         Ok(Authenticated {
-            counter_unsupported: stored.sign_count() == 0 && cred.dynamic_state().sign_count == 0,
+            counter_unsupported: verified.counter_unsupported,
             credential_id: stored.id,
             label: stored.label,
         })
@@ -776,15 +1080,14 @@ impl RelyingParty {
     ///
     /// [`Error::WebAuthn`] for unusable options, [`Error::Store`] if the store failed.
     pub fn start_passwordless<S: CeremonyStore>(&self, ceremonies: &mut S) -> Result<String> {
-        let (server, client) = DiscoverableCredentialRequestOptions::passkey(&self.id)
-            .start_ceremony()
-            .map_err(refused)?;
-        let key = challenge_key(server.sent_challenge());
-        let expires = to_time(server.expiration());
-        let mut state = vec![TAG_PASSWORDLESS];
-        state.extend(server.encode().map_err(refused)?);
-        ceremonies.put(key, state, expires).map_err(store_failed)?;
-        serde_json::to_string(&client).map_err(refused)
+        self.start_assertion(
+            ceremonies,
+            TAG_PASSWORDLESS,
+            UserVerificationPolicy::Required,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Verify the browser's assertion (`credential.toJSON()`) of a passwordless sign-in, resolve the
@@ -792,9 +1095,9 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
-    /// A [`PasswordlessError`]: unknown credential, wrong user handle, not a passkey, missing user
-    /// verification, counter regression; anything else (bad signature, wrong origin, expired or
-    /// reused ceremony, a parallel login that won the race, a store failure) is
+    /// A [`PasswordlessError`]: unknown credential, wrong user handle, not a passkey, unsupported
+    /// credential, missing user verification, counter regression; anything else (bad signature, wrong
+    /// origin, expired or reused ceremony, a parallel login that won the race, a store failure) is
     /// [`PasswordlessError::Refused`]. Count each as a failed login.
     pub fn finish_passwordless<C, S>(
         &self,
@@ -807,66 +1110,41 @@ impl RelyingParty {
         C: CredentialStore,
         S: CeremonyStore,
     {
-        let assertion =
-            DiscoverableAuthentication64::from_json_relaxed(response).map_err(refused)?;
-        let key = challenge_key(assertion.challenge_relaxed().map_err(refused)?);
-        let raw = ceremonies
-            .take(&key)
-            .map_err(store_failed)?
-            .ok_or_else(|| refused("unknown or used ceremony"))?;
-        let body = raw
-            .strip_prefix(&[TAG_PASSWORDLESS])
-            .ok_or_else(|| refused("not a passwordless ceremony"))?;
-        let server = DiscoverableAuthenticationServerState::decode(body).map_err(refused)?;
-
+        let answer: Answer<PublicKeyCredential> = answer(response)?;
+        let assertion = &answer.credential;
+        let pending: Pending<AuthenticationState> = take_pending(
+            ceremonies,
+            TAG_PASSWORDLESS,
+            assertion.response.client_data_json.as_slice(),
+            "not a passwordless ceremony",
+        )?;
         let stored = credentials
-            .find(assertion.raw_id().as_ref())
+            .find(&assertion.raw_id)
             .map_err(store_failed)?
             .ok_or(PasswordlessError::UnknownCredential)?;
-        let claimed = assertion.response().user_handle();
-        if claimed.as_ref() != stored.user.as_bytes().as_slice() {
+        let claimed = assertion.response.user_handle.as_deref();
+        if claimed != Some(stored.user.as_bytes().as_slice()) {
             return Err(PasswordlessError::UserHandleMismatch);
         }
         if !stored.discoverable {
             return Err(PasswordlessError::NotAPasskey);
         }
-        let static_state = StaticState::decode(stored.public_key.as_slice()).map_err(refused)?;
-        let dynamic_state = <[u8; 7]>::try_from(stored.state.as_slice())
-            .map_err(|_| refused("stored state is corrupt"))
-            .and_then(|raw| DynamicState::decode(raw).map_err(refused))?;
-        let id = CredentialId::<Vec<u8>>::decode(stored.id.clone()).map_err(refused)?;
-        let handle = stored.user.to_rp();
-        let mut cred =
-            AuthenticatedCredential::new((&id).into(), &handle, static_state, dynamic_state)
-                .map_err(refused)?;
-
-        let origins = self.parsed_origins();
-        let options =
-            AuthenticationVerificationOptions::<DomainOrigin<'_, '_>, DomainOrigin<'_, '_>> {
-                allowed_origins: &origins,
-                ..AuthenticationVerificationOptions::default()
-            };
-        server
-            .verify(&self.id, &assertion, &mut cred, &options)
+        let verified = self
+            .check_assertion(&stored, &answer, &pending.state)?
             .map_err(|why| match why {
-                AuthCeremonyErr::UserNotVerified => PasswordlessError::UserVerificationMissing,
-                AuthCeremonyErr::SignatureCounter => PasswordlessError::CounterRegression,
-                AuthCeremonyErr::UserHandleMismatch => PasswordlessError::UserHandleMismatch,
+                WebauthnError::UserNotVerified => PasswordlessError::UserVerificationMissing,
+                WebauthnError::CredentialPossibleCompromise => PasswordlessError::CounterRegression,
                 other => refused(other).into(),
             })?;
-        let new_state = cred
-            .dynamic_state()
-            .encode()
-            .unwrap_or_else(|never| match never {});
         // Always write: a counter-less authenticator leaves the state unchanged, but `last_used_at` moves.
         let won = credentials
-            .update_state(&stored.id, &stored.state, &new_state, now)
+            .update_state(&stored.id, &stored.state, &verified.state, now)
             .map_err(store_failed)?;
         if !won {
             return Err(refused("credential used by a parallel login").into());
         }
         Ok(Passwordless {
-            counter_unsupported: stored.sign_count() == 0 && cred.dynamic_state().sign_count == 0,
+            counter_unsupported: verified.counter_unsupported,
             user: stored.user,
             credential_id: stored.id,
             label: stored.label,
@@ -874,21 +1152,86 @@ impl RelyingParty {
     }
 }
 
-fn descriptor(c: &Credential) -> Result<PublicKeyCredentialDescriptor<Vec<u8>>> {
-    Ok(PublicKeyCredentialDescriptor {
-        id: CredentialId::<Vec<u8>>::decode(c.id.clone()).map_err(refused)?,
-        transports: AuthTransports::decode(c.transports).map_err(refused)?,
-    })
-}
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 
-fn challenge_key(challenge: webauthn_rp::response::SentChallenge) -> [u8; 16] {
-    challenge.0.to_be_bytes()
-}
+    use super::*;
 
-fn to_time(at: SystemTime) -> OffsetDateTime {
-    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    i64::try_from(secs)
-        .ok()
-        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
-        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+    /// A response that only answers the challenge: enough to reach the ceremony checks.
+    fn answer_to(options: &str) -> String {
+        let options: Value = serde_json::from_str(options).unwrap();
+        let client = json!({
+            "type": "webauthn.get",
+            "challenge": options["challenge"],
+            "origin": "https://example.com",
+        });
+        let id = B64.encode([1_u8; 32]);
+        json!({
+            "id": id,
+            "rawId": id,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": B64.encode(client.to_string()),
+                "authenticatorData": "",
+                "signature": "",
+                "userHandle": null,
+            },
+        })
+        .to_string()
+    }
+
+    fn finish(store: &mut MemoryStore, response: &str) -> PasswordlessError {
+        let mut credentials = MemoryStore::default();
+        RelyingParty::new("example.com")
+            .unwrap()
+            .finish_passwordless(
+                &mut credentials,
+                store,
+                response.as_bytes(),
+                OffsetDateTime::UNIX_EPOCH,
+            )
+            .unwrap_err()
+    }
+
+    #[test]
+    fn an_expired_ceremony_is_refused() {
+        let rp = RelyingParty::new("example.com").unwrap();
+        let mut store = MemoryStore::default();
+        let response = answer_to(&rp.start_passwordless(&mut store).unwrap());
+        // Fresh: the ceremony passes and the credential is looked up.
+        assert_eq!(
+            finish(&mut store, &response),
+            PasswordlessError::UnknownCredential
+        );
+
+        let response = answer_to(&rp.start_passwordless(&mut store).unwrap());
+        for bytes in store.ceremonies.values_mut() {
+            let mut pending: Value = serde_json::from_slice(&bytes[1..]).unwrap();
+            let expires = pending["expires"].as_u64().unwrap();
+            assert!(expires > unix_now() && expires <= unix_now() + CEREMONY.as_secs());
+            pending["expires"] = json!(unix_now() - 1);
+            bytes.truncate(1);
+            bytes.extend(serde_json::to_vec(&pending).unwrap());
+        }
+        assert_eq!(
+            finish(&mut store, &response),
+            PasswordlessError::Refused(refused("ceremony expired"))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_pending_ceremony_is_refused() {
+        let rp = RelyingParty::new("example.com").unwrap();
+        let mut store = MemoryStore::default();
+        let response = answer_to(&rp.start_passwordless(&mut store).unwrap());
+        for bytes in store.ceremonies.values_mut() {
+            bytes.truncate(7);
+        }
+        assert_eq!(
+            finish(&mut store, &response),
+            PasswordlessError::Refused(refused("ceremony state is corrupt"))
+        );
+    }
 }

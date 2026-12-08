@@ -1,5 +1,6 @@
-//! Credential rows stored by evocaslab-auth 0.6.0 (`webauthn_rp` 0.3.0) keep signing in. The fixture holds the
-//! exact bytes `CredentialStore` held; the software authenticator derives the matching private keys.
+//! Credential rows stored by evocaslab-auth 0.6.0 (`webauthn_rp` 0.3.0) keep signing in, except Ed25519 ones, and
+//! every check still holds for them. The fixture holds the exact bytes `CredentialStore` held; the software
+//! authenticator derives the matching private keys.
 #![cfg(feature = "webauthn")]
 
 #[path = "support/authenticator.rs"]
@@ -8,9 +9,10 @@ mod authenticator;
 use auth::Error;
 use auth::webauthn::{
     Authenticated, Credential, CredentialStore as _, MemoryStore, Passwordless, PasswordlessError,
-    RelyingParty, UserHandle, UserInfo,
+    RelyingParty, UserHandle, UserInfo, upgrade_public_key,
 };
-use authenticator::{Authenticator, RP_ID};
+use authenticator::{Authenticator, ORIGIN, RP_ID};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 const ROWS: &str = include_str!("fixtures/webauthn-0.6.0-rows.txt");
@@ -167,8 +169,454 @@ fn a_stored_rs256_credential_signs_in() {
 }
 
 #[test]
-fn a_stored_ed25519_credential_signs_in() {
-    signs_in_as_second_factor("ed25519");
+fn a_stored_ed25519_credential_is_refused_with_its_own_error() {
+    let (credential, key) = row("ed25519");
+    let mut stores = Stores::holding(&credential);
+    // The only row: there is nothing to ask the browser for.
+    let started = stores.login(&key, 3, Some(&owner()), UP);
+    assert_eq!(started, Err(Error::UnsupportedCredential));
+    assert_eq!(
+        upgrade_public_key(&credential.public_key),
+        Err(Error::UnsupportedCredential)
+    );
+
+    // Next to a usable row the login starts, and answering with the Ed25519 key says why it fails.
+    let (usable, usable_key) = row("es256-second-factor");
+    assert!(stores.credentials.insert(&usable).unwrap());
+    let refused = stores.login(&key, 3, Some(&owner()), UP);
+    assert_eq!(refused, Err(Error::UnsupportedCredential));
+    assert_eq!(
+        stores.stored(&credential.id),
+        credential,
+        "nothing recorded"
+    );
+    let counter = usable.sign_count() + 1;
+    stores
+        .login(&usable_key, counter, Some(&owner()), UP)
+        .unwrap();
+
+    // Passwordless names it too.
+    let passkey = Credential {
+        discoverable: true,
+        ..credential
+    };
+    let mut stores = Stores::holding(&passkey);
+    assert_eq!(
+        stores.passwordless(&key, 3, &owner()),
+        Err(PasswordlessError::UnsupportedCredential)
+    );
+}
+
+#[test]
+fn an_unsupported_row_does_not_block_enrolling_the_authenticator_again() {
+    let (old, _) = row("ed25519");
+    let (kept, _) = row("es256-second-factor");
+    let mut stores = Stores::holding(&old);
+    assert!(stores.credentials.insert(&kept).unwrap());
+    let options = register_options(&mut stores, &owner(), false);
+    let excluded = options["excludeCredentials"].as_array().unwrap();
+    assert_eq!(excluded.len(), 1, "{excluded:?}");
+    assert_eq!(
+        excluded[0]["transports"],
+        json!(["nfc", "smart-card", "usb"])
+    );
+}
+
+fn info(handle: &UserHandle) -> UserInfo<'_> {
+    UserInfo {
+        handle,
+        name: "alice@example.com",
+        display_name: None,
+    }
+}
+
+fn register_options(stores: &mut Stores, user: &UserHandle, passkey: bool) -> Value {
+    let relying_party = rp();
+    let options = if passkey {
+        relying_party.start_passkey_registration(
+            &stores.credentials,
+            &mut stores.ceremonies,
+            &info(user),
+        )
+    } else {
+        relying_party.start_registration(&stores.credentials, &mut stores.ceremonies, &info(user))
+    };
+    serde_json::from_str(&options.unwrap()).unwrap()
+}
+
+fn enrol(
+    stores: &mut Stores,
+    key: &Authenticator,
+    passkey: bool,
+    flags: u8,
+) -> auth::Result<Credential> {
+    let user = owner();
+    let options = register_options(stores, &user, passkey).to_string();
+    let response = key.register(&options, flags, &["usb", "smart-card"], Some("platform"));
+    let relying_party = rp();
+    let finish = if passkey {
+        RelyingParty::finish_passkey_registration
+    } else {
+        RelyingParty::finish_registration
+    };
+    finish(
+        &relying_party,
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        &user,
+        response.as_bytes(),
+        "new",
+        now(),
+    )
+}
+
+#[test]
+fn new_enrolments_are_stored_in_the_current_encoding_and_sign_in() {
+    for (key, tag) in [
+        (Authenticator::es256(41), 0x81),
+        (Authenticator::es384(42), 0x82),
+        (Authenticator::rs256_2048(43), 0x83),
+    ] {
+        let mut stores = Stores::default();
+        let credential = enrol(&mut stores, &key, false, 0x41)
+            .unwrap_or_else(|why| panic!("tag {tag:#x}: {why}"));
+        assert_eq!(credential.public_key[0], tag);
+        assert_eq!(upgrade_public_key(&credential.public_key), Ok(None));
+        assert_eq!(credential.transports, 0x10 | 0x20, "usb and smart-card");
+        assert_eq!(credential.state, [0, 0, 0, 0, 0, 0, 1]);
+        stores
+            .login(&key, 1, Some(&owner()), UP)
+            .unwrap_or_else(|why| panic!("tag {tag:#x}: {why}"));
+        assert_eq!(stores.stored(&credential.id).sign_count(), 1);
+    }
+}
+
+#[test]
+fn enrolment_refuses_ed25519_a_longer_rsa_key_and_an_unverified_passkey() {
+    for (key, passkey) in [
+        (Authenticator::ed25519(44), false),
+        (Authenticator::rs256(45), false),
+        (Authenticator::es256(46), true),
+    ] {
+        let mut stores = Stores::default();
+        let result = enrol(&mut stores, &key, passkey, 0x41);
+        assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
+        assert_eq!(stores.credentials.find(&key.id), Ok(None));
+    }
+}
+
+#[test]
+fn enrolment_refuses_a_framed_or_foreign_page_and_no_user_presence() {
+    let key = Authenticator::es256(47);
+    for (flags, extra) in [
+        (0x40, json!({})),
+        (0x41, json!({"crossOrigin": true})),
+        (0x41, json!({"topOrigin": ORIGIN})),
+        (0x41, json!({"origin": "https://evil.example.com"})),
+        (0x41, json!({"type": "webauthn.get"})),
+        // Backed up without being eligible.
+        (0x51, json!({})),
+    ] {
+        let mut stores = Stores::default();
+        let options = register_options(&mut stores, &owner(), false).to_string();
+        let response = key.register_with_client(&options, flags, &[], None, &extra);
+        let result = rp().finish_registration(
+            &mut stores.credentials,
+            &mut stores.ceremonies,
+            &owner(),
+            response.as_bytes(),
+            "new",
+            now(),
+        );
+        assert!(
+            matches!(result, Err(Error::WebAuthn(_))),
+            "{flags:#x} {extra}: {result:?}"
+        );
+        assert_eq!(stores.credentials.find(&key.id), Ok(None));
+    }
+}
+
+#[test]
+fn registration_options_keep_their_policy() {
+    let mut stores = Stores::default();
+    let second = register_options(&mut stores, &owner(), false);
+    assert_eq!(second["rp"]["id"], RP_ID);
+    assert_eq!(second["timeout"], 300_000);
+    assert_eq!(second["attestation"], "none");
+    assert_eq!(second["user"]["displayName"], "");
+    assert_eq!(
+        second["authenticatorSelection"]["userVerification"],
+        "discouraged"
+    );
+    assert_eq!(
+        second["authenticatorSelection"]["residentKey"],
+        "discouraged"
+    );
+    assert_eq!(second["extensions"]["credProps"], true);
+
+    let passkey = register_options(&mut stores, &owner(), true);
+    let selection = &passkey["authenticatorSelection"];
+    assert_eq!(selection["userVerification"], "required");
+    assert_eq!(selection["residentKey"], "required");
+    assert_eq!(selection["requireResidentKey"], true);
+    assert_eq!(
+        passkey["extensions"]["credentialProtectionPolicy"],
+        "userVerificationRequired"
+    );
+    assert_eq!(
+        passkey["extensions"]["enforceCredentialProtectionPolicy"],
+        true
+    );
+}
+
+#[test]
+fn login_options_name_the_stored_credentials_and_their_transports() {
+    let (credential, _) = row("es256-second-factor");
+    let mut stores = Stores::holding(&credential);
+    let options = rp()
+        .start_authentication(&stores.credentials, &mut stores.ceremonies, &owner())
+        .unwrap();
+    let options: Value = serde_json::from_str(&options).unwrap();
+    assert_eq!(options["rpId"], RP_ID);
+    assert_eq!(options["userVerification"], "discouraged");
+    let allowed = options["allowCredentials"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0]["type"], "public-key");
+    assert_eq!(
+        allowed[0]["transports"],
+        json!(["nfc", "smart-card", "usb"])
+    );
+    let passwordless: Value =
+        serde_json::from_str(&rp().start_passwordless(&mut stores.ceremonies).unwrap()).unwrap();
+    assert_eq!(passwordless["userVerification"], "required");
+    assert_eq!(passwordless["allowCredentials"], json!([]));
+}
+
+/// `finish_authentication` of `response` for `user`, for a ceremony of `relying_party`.
+fn finish_login(
+    stores: &mut Stores,
+    relying_party: &RelyingParty,
+    user: &UserHandle,
+    response: &str,
+) -> auth::Result<Authenticated> {
+    relying_party.finish_authentication(
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        user,
+        response.as_bytes(),
+        now(),
+    )
+}
+
+fn start_login(stores: &mut Stores, relying_party: &RelyingParty) -> String {
+    relying_party
+        .start_authentication(&stores.credentials, &mut stores.ceremonies, &owner())
+        .unwrap()
+}
+
+fn assert_refused(result: &auth::Result<Authenticated>, why: &str) {
+    match result {
+        Err(Error::WebAuthn(text)) => assert!(text.contains(why), "{text:?} lacks {why:?}"),
+        other => panic!("expected a refusal ({why}), got {other:?}"),
+    }
+}
+
+#[test]
+fn a_stored_credential_keeps_the_backup_and_presence_checks() {
+    // (row, flags): not eligible turned eligible; backed up without eligible; no user presence.
+    for (name, flags) in [
+        ("es256-second-factor", 0x09),
+        ("es256-second-factor", 0x11),
+        ("es256-second-factor", 0x00),
+        // Eligible turned not eligible.
+        ("es256-discoverable", 0x05),
+    ] {
+        let (credential, key) = row(name);
+        let mut stores = Stores::holding(&credential);
+        let counter = credential.sign_count() + 1;
+        let result = stores.login(&key, counter, Some(&owner()), flags);
+        assert!(
+            matches!(result, Err(Error::WebAuthn(_))),
+            "{name} {flags:#x}: {result:?}"
+        );
+        assert_eq!(stores.stored(&credential.id), credential);
+    }
+    // The backed-up bit itself may change, and is recorded.
+    let (credential, key) = row("es256-discoverable");
+    let mut stores = Stores::holding(&credential);
+    stores.login(&key, 0, None, 0x0d).unwrap();
+    assert_eq!(stores.stored(&credential.id).state[1], 1);
+}
+
+#[test]
+fn a_stored_passkey_must_verify_the_user_also_as_a_second_factor() {
+    let (credential, key) = row("es256-discoverable");
+    let mut stores = Stores::holding(&credential);
+    let result = stores.login(&key, 0, Some(&owner()), 0x19);
+    assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
+}
+
+#[test]
+fn a_stored_credential_refuses_a_foreign_signature_origin_and_rp_id() {
+    let (credential, key) = row("es256-second-factor");
+    let mut stores = Stores::holding(&credential);
+    let counter = credential.sign_count() + 1;
+    let handle = owner();
+    let handle = Some(handle.as_bytes().as_slice());
+
+    let mut impostor = Authenticator::es256(99);
+    impostor.id.clone_from(&key.id);
+    let result = stores.login(&impostor, counter, Some(&owner()), UP);
+    assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
+
+    for extra in [
+        json!({"origin": "https://evil.example.com"}),
+        json!({"origin": "http://example.com"}),
+        json!({"origin": "https://example.com:8443"}),
+        json!({"crossOrigin": true}),
+        json!({"topOrigin": ORIGIN}),
+        json!({"type": "webauthn.create"}),
+        json!({"challenge": "AAAAAAAAAAAAAAAAAAAAAA"}),
+    ] {
+        let options = start_login(&mut stores, &rp());
+        let response = key.assert_with_client(&options, counter, handle, UP, &extra);
+        let result = finish_login(&mut stores, &rp(), &owner(), &response);
+        assert!(
+            matches!(result, Err(Error::WebAuthn(_))),
+            "{extra}: {result:?}"
+        );
+    }
+
+    // Same origin, another RP id: the authenticator data names the wrong one.
+    let other = RelyingParty::new("other.example")
+        .unwrap()
+        .with_origins(&[ORIGIN])
+        .unwrap();
+    let options = start_login(&mut stores, &other);
+    let response = key.assert(&options, counter, handle, UP);
+    let result = finish_login(&mut stores, &other, &owner(), &response);
+    assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
+    assert_eq!(stores.stored(&credential.id), credential);
+}
+
+#[test]
+fn a_ceremony_serves_only_its_user_and_the_credentials_it_asked_for() {
+    let (mine, my_key) = row("es256-second-factor");
+    let (theirs, their_key) = row("es384");
+    let other = UserHandle::generate();
+    let theirs = Credential {
+        user: other.clone(),
+        ..theirs
+    };
+    let mut stores = Stores::holding(&mine);
+    assert!(stores.credentials.insert(&theirs).unwrap());
+
+    let options = start_login(&mut stores, &rp());
+    let response = their_key.assert(&options, 9, Some(other.as_bytes()), UP);
+    let result = finish_login(&mut stores, &rp(), &other, &response);
+    assert_refused(&result, "belongs to another user");
+
+    // A credential added after the ceremony started was not asked for.
+    let options = start_login(&mut stores, &rp());
+    let (late, late_key) = row("rs256");
+    assert!(stores.credentials.insert(&late).unwrap());
+    let response = late_key.assert(&options, 999, None, UP);
+    let result = finish_login(&mut stores, &rp(), &owner(), &response);
+    assert_refused(&result, "was not asked for");
+
+    // The ceremony is gone: the right key cannot use it either.
+    let response = my_key.assert(&options, 8, None, UP);
+    let result = finish_login(&mut stores, &rp(), &owner(), &response);
+    assert_refused(&result, "unknown or used ceremony");
+}
+
+#[test]
+fn passwordless_refuses_a_response_without_a_user_handle() {
+    let (credential, key) = row("es256-discoverable");
+    let mut stores = Stores::holding(&credential);
+    let options = rp().start_passwordless(&mut stores.ceremonies).unwrap();
+    let response = key.assert(&options, 0, None, SYNCED);
+    let result = rp().finish_passwordless(
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        response.as_bytes(),
+        now(),
+    );
+    assert_eq!(result, Err(PasswordlessError::UserHandleMismatch));
+}
+
+#[test]
+fn an_upgraded_row_signs_in_like_the_stored_one() {
+    for (name, tag) in [
+        ("es256-second-factor", 0x81),
+        ("es384", 0x82),
+        ("rs256", 0x83),
+    ] {
+        let (credential, key) = row(name);
+        let public_key = upgrade_public_key(&credential.public_key).unwrap().unwrap();
+        assert_eq!(public_key[0], tag, "{name}");
+        assert_eq!(upgrade_public_key(&public_key), Ok(None), "{name}");
+        let upgraded = Credential {
+            public_key,
+            ..credential
+        };
+        let mut stores = Stores::holding(&upgraded);
+        let counter = upgraded.sign_count() + 1;
+        stores
+            .login(&key, counter, Some(&owner()), UP)
+            .unwrap_or_else(|why| panic!("{name}: {why}"));
+    }
+}
+
+#[test]
+fn a_damaged_row_is_refused_not_trusted() {
+    let (good, key) = row("es256-second-factor");
+    let mut off_curve = good.public_key.clone();
+    off_curve[1..33].fill(0xff);
+    for credential in [
+        Credential {
+            public_key: off_curve,
+            ..good.clone()
+        },
+        Credential {
+            public_key: good.public_key[..20].to_vec(),
+            ..good.clone()
+        },
+        Credential {
+            state: vec![0; 6],
+            ..good.clone()
+        },
+    ] {
+        let mut stores = Stores::holding(&credential);
+        let result = stores.login(&key, 100, Some(&owner()), UP);
+        assert_refused(&result, "corrupt");
+    }
+}
+
+#[test]
+fn the_relying_party_refuses_what_is_not_a_domain_or_an_origin() {
+    for id in [
+        "",
+        ".",
+        "a..b",
+        "127.0.0.1",
+        "https://example.com",
+        "example.com:443",
+        "ex ample.com",
+    ] {
+        assert!(RelyingParty::new(id).is_err(), "{id:?}");
+    }
+    assert!(RelyingParty::new("localhost").is_ok());
+    for origin in [
+        "example.com",
+        "ftp://example.com",
+        "https://example.com/login",
+        "https://example.com?x=1",
+        "https://user@example.com",
+        "",
+    ] {
+        assert!(rp().with_origins(&[origin]).is_err(), "{origin:?}");
+    }
 }
 
 #[test]
