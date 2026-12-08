@@ -6,6 +6,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
 ### Added
 
 - `webauthn::upgrade_public_key`: rewrite a stored public key in the current encoding (optional).
