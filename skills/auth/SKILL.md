@@ -2,7 +2,7 @@
 name: auth
 description: Build a Rust web login with a mandatory second factor on the auth crate - Argon2id passwords, TOTP, WebAuthn passkeys and security keys, recovery codes, opaque tokens, throttles, step-up and encrypted secrets, with no framework, storage or clock of its own. Use when a Rust app depends on auth, or the user asks to add login, two-factor, passkeys, recovery codes, rate limits or re-authentication to one.
 license: MIT OR Apache-2.0
-compatibility: auth 0.5 or later, Rust 1.87 or later (1.89 after 0.6.0); the webauthn module needs the cargo feature `webauthn`, QR codes need `qr`.
+compatibility: auth 0.5 or later, Rust 1.87 or later (1.89 from 0.7); the webauthn module needs the cargo feature `webauthn`, QR codes need `qr`.
 ---
 
 # auth
