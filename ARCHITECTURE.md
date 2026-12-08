@@ -1,10 +1,10 @@
 # Architecture
 
-Reviewed against the code on 2026-12-06.
+Reviewed against the code on 2026-12-08.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
-evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, keeps no state and reads
-no clock; the app supplies storage (two small traits for WebAuthn) and the time.
+evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
+(counters and pending sign-ins live in memory) and reads no clock; the app supplies storage (two small traits for WebAuthn) and the time.
 
 Colours repeat what the shapes already say (person: stadium, service: box, store: cylinder, external: dashed outline),
 see the [palette](https://github.com/evocaslab/hq/blob/main/practices/architecture-diagrams.md#colour).
