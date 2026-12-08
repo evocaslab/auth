@@ -53,8 +53,12 @@ pedantic = { level = "deny", priority = -1 }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-# Software authenticator for the WebAuthn ceremony tests (signing side only).
-p256 = { version = "0.13", features = ["ecdsa"] }
+# Software authenticator for the WebAuthn ceremony tests (signing side only), one crate per algorithm. `ed25519-dalek`
+# signs for the stored Ed25519 row that must be refused.
+p256 = { version = "0.14", features = ["ecdsa"] }
+p384 = { version = "0.14", features = ["ecdsa"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+ed25519-dalek = "3"
 base64 = "0.23"
 # Router tests of the `axum` feature.
 tower = { version = "0.5.3", features = ["util"] }

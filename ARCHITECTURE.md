@@ -96,6 +96,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
 | `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |
 | `tests/context_map.rs` | the context map below against `src/` |
 | `tests/architecture_pins.rs` | codemap, feature table and flow participants against the code |
