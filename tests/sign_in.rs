@@ -167,7 +167,7 @@ fn another_password_attempt_leaves_a_pending_sign_in_alone() {
     assert!(app.password("wrong", ELSEWHERE).is_err());
     assert!(app.password(RIGHT, ELSEWHERE).is_ok());
     let attempt = app.engine.begin(&token, HOME, now()).expect("still there");
-    assert_eq!(app.engine.finish(attempt, Factor::Totp), Ok(7));
+    assert_eq!(app.engine.finish(attempt, Factor::Totp, now()), Ok(7));
 }
 
 #[test]
@@ -176,9 +176,9 @@ fn a_pending_sign_in_is_single_use_even_in_parallel() {
     let token = app.pending();
     let first = app.engine.begin(&token, HOME, now()).expect("first");
     let second = app.engine.begin(&token, HOME, now()).expect("second");
-    assert_eq!(app.engine.finish(first, Factor::Totp), Ok(7));
+    assert_eq!(app.engine.finish(first, Factor::Totp, now()), Ok(7));
     assert_eq!(
-        app.engine.finish(second, Factor::Totp),
+        app.engine.finish(second, Factor::Totp, now()),
         Err(Refused::Expired)
     );
     assert_eq!(app.engine.pending_account(&token, now()), None);
@@ -190,7 +190,7 @@ fn a_factor_that_was_not_offered_is_refused() {
     let token = app.pending();
     let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
     assert_eq!(
-        app.engine.finish(attempt, Factor::RecoveryCode),
+        app.engine.finish(attempt, Factor::RecoveryCode, now()),
         Err(Refused::Expired)
     );
 }
@@ -236,39 +236,154 @@ fn a_pending_sign_in_expires() {
 fn revoke_drops_the_pending_sign_ins() {
     let app = app(Policy::Optional, totp());
     let token = app.pending();
-    app.engine.revoke(&7);
+    app.engine.revoke(&7, now());
     assert_eq!(app.engine.pending_account(&token, now()), None);
 }
 
 #[test]
-fn only_the_oldest_pending_sign_ins_are_dropped() {
+fn later_password_steps_never_push_a_pending_sign_in_out() {
     let app = app(Policy::Optional, totp());
-    let tokens: Vec<String> = (0..6)
-        .map(|i| {
-            let at = now() + Duration::seconds(i);
-            // the pair counts password attempts until a full sign-in, so spread the clients
-            let client = format!("client{i}");
-            let typed = Typed {
-                login: "ann@example.com",
-                password: RIGHT,
-                client: &client,
-            };
-            match app.engine.password_step(typed, Some(app.found()), at) {
-                Ok(passed) => match passed.next {
-                    Next::SecondFactor { pending, .. } => pending.to_string(),
-                    other => panic!("{other:?}"),
-                },
-                Err(refused) => panic!("{refused:?}"),
-            }
-        })
-        .collect();
-    let at = now() + Duration::seconds(6);
-    assert_eq!(app.engine.pending_account(&tokens[0], at), None);
-    assert!(
-        tokens[1..]
-            .iter()
-            .all(|t| app.engine.pending_account(t, at) == Some(7))
+    let token = app.pending();
+    for i in 0..30 {
+        let client = format!("client{i}");
+        for _ in 0..5 {
+            assert!(app.password(RIGHT, &client).is_ok());
+        }
+    }
+    assert_eq!(app.engine.pending_account(&token, now()), Some(7));
+}
+
+#[test]
+fn revoke_also_cancels_a_password_step_already_under_way() {
+    let app = app(Policy::Optional, totp());
+    app.engine.revoke(&7, now() + Duration::seconds(1));
+    // the step took its `now` before the revoke
+    let token = app.pending();
+    assert_eq!(app.engine.pending_account(&token, now()), None);
+}
+
+#[test]
+fn finish_refuses_an_attempt_that_outlived_the_pending_sign_in() {
+    let app = app(Policy::Optional, totp());
+    let token = app.pending();
+    let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
+    assert_eq!(
+        app.engine
+            .finish(attempt, Factor::Totp, now() + Duration::hours(1)),
+        Err(Refused::Expired)
     );
+}
+
+#[test]
+fn two_forced_enrolments_cannot_both_win() {
+    let app = app(required(), Enrolled::default());
+    let first = app.pending();
+    let second = app.pending();
+    let first = app.engine.begin(&first, HOME, now()).expect("first");
+    let second = app.engine.begin(&second, ELSEWHERE, now()).expect("second");
+    // both loaded "no factor yet" before either saved one
+    let none = Enrolled::default();
+    assert_eq!(app.engine.finish_enrolment(first, &none, now()), Ok(7));
+    assert_eq!(
+        app.engine.finish_enrolment(second, &none, now()),
+        Err(Refused::Expired)
+    );
+}
+
+#[test]
+fn the_users_success_does_not_refill_a_guessers_budget() {
+    let app = app(Policy::Optional, totp());
+    let guessed = app.pending();
+    let other = app.pending();
+    for token in [&guessed, &other] {
+        for _ in 0..4 {
+            let _failed = app.engine.begin(token, ELSEWHERE, now()).expect("budget");
+        }
+    }
+    let token = app.pending();
+    let right = app.engine.begin(&token, HOME, now()).expect("user");
+    assert_eq!(app.engine.finish(right, Factor::Totp, now()), Ok(7));
+    // 8 wrong guesses stay counted: two are left of 10
+    let token = app.pending();
+    for _ in 0..2 {
+        let _failed = app.engine.begin(&token, ELSEWHERE, now()).expect("budget");
+    }
+    assert!(matches!(
+        app.engine.begin(&token, ELSEWHERE, now()),
+        Err(Refused::Throttled { .. })
+    ));
+}
+
+#[test]
+fn parallel_second_steps_cannot_pass_the_budget() {
+    let app = app(Policy::Optional, totp());
+    let token = app.pending();
+    let allowed = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..20)
+            .map(|_| scope.spawn(|| app.engine.begin(&token, HOME, now()).is_ok()))
+            .collect();
+        threads
+            .into_iter()
+            .filter_map(|t| t.join().ok())
+            .filter(|ok| *ok)
+            .count()
+    });
+    assert_eq!(allowed, 5);
+}
+
+#[test]
+fn an_unknown_login_locks_exactly_like_a_known_one() {
+    let app = app(Policy::Optional, Enrolled::default());
+    let typed = Typed {
+        login: "nobody",
+        password: "guess",
+        client: HOME,
+    };
+    for _ in 0..8 {
+        let got = app.engine.password_step(typed, None, now());
+        assert_eq!(got.map(|_| ()), Err(Refused::Wrong));
+    }
+}
+
+#[test]
+fn a_stored_marker_that_is_no_hash_is_just_wrong() {
+    let app = app(Policy::Optional, Enrolled::default());
+    let typed = Typed {
+        login: "disabled",
+        password: RIGHT,
+        client: HOME,
+    };
+    for marker in ["", "!", "$argon2id$v=19$m=8,t=1,p=1"] {
+        let found = Found {
+            password_hash: Some(marker),
+            ..app.found()
+        };
+        let got = app.engine.password_step(typed, Some(found), now());
+        assert_eq!(got.map(|_| ()), Err(Refused::Wrong));
+    }
+}
+
+#[test]
+fn an_old_hash_asks_for_a_rehash() {
+    let app = app(Policy::Optional, Enrolled::default());
+    let old = Hasher::new(Params {
+        iterations: Params::cheap().iterations + 1,
+        ..Params::cheap()
+    })
+    .expect("params")
+    .hash(RIGHT)
+    .expect("hash");
+    let typed = Typed {
+        login: "ann",
+        password: RIGHT,
+        client: HOME,
+    };
+    let found = Found {
+        password_hash: Some(&old),
+        ..app.found()
+    };
+    let passed = app.engine.password_step(typed, Some(found), now());
+    assert!(passed.is_ok_and(|p| p.rehash));
 }
 
 #[test]
@@ -292,7 +407,8 @@ fn a_pending_session_never_changes_factors_when_one_exists() {
     let token = app.pending();
     let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
     assert_eq!(
-        app.engine.finish_enrolment(attempt, &Enrolled::default()),
+        app.engine
+            .finish_enrolment(attempt, &Enrolled::default(), now()),
         Err(Refused::Expired)
     );
 }
@@ -304,18 +420,19 @@ fn a_forced_enrolment_enrols_the_first_factor_only() {
     // a factor appeared meanwhile (another device finished first): refused
     let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
     assert_eq!(
-        app.engine.finish_enrolment(attempt, &totp()),
+        app.engine.finish_enrolment(attempt, &totp(), now()),
         Err(Refused::Expired)
     );
     // it cannot pass as a challenge
     let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
     assert_eq!(
-        app.engine.finish(attempt, Factor::Totp),
+        app.engine.finish(attempt, Factor::Totp, now()),
         Err(Refused::Expired)
     );
     let attempt = app.engine.begin(&token, HOME, now()).expect("begin");
     assert_eq!(
-        app.engine.finish_enrolment(attempt, &Enrolled::default()),
+        app.engine
+            .finish_enrolment(attempt, &Enrolled::default(), now()),
         Ok(7)
     );
 }

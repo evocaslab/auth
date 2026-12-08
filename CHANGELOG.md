@@ -13,6 +13,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
   random token; second steps counted before the check, per pending sign-in and per account; `may_change_factors`.
   In memory, so one server process.
 
+### Fixed
+
+- `throttle::Throttle` keeps at most `max_attempts` times per key: a client that keeps sending after the refusal no
+  longer grows memory.
+
 ### Changed
 
 - New enrolments (security keys and passkeys) no longer offer EdDSA (Ed25519); ES256 is offered first, then ES384 and

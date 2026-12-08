@@ -124,6 +124,22 @@ impl Hasher {
         let _ = self.verify("", &self.dummy_hash);
     }
 
+    /// [`Hasher::verify`] that does the Argon2 work for a stored value that is no Argon2 hash too (a
+    /// "disabled" marker, a legacy format), so such an account does not answer faster than others.
+    pub(crate) fn verify_or_burn(&self, password: &str, phc: &str) -> bool {
+        let argon = PasswordHash::new(phc).is_ok_and(|parsed| {
+            Algorithm::try_from(parsed.algorithm.as_str()).is_ok()
+                && ArgonParams::try_from(&parsed).is_ok()
+                && parsed.salt.is_some()
+                && parsed.hash.is_some()
+        });
+        if argon {
+            return self.verify(password, phc);
+        }
+        self.burn();
+        false
+    }
+
     /// Whether a stored hash was made with other parameters or another algorithm than the current
     /// ones: rehash after a successful login.
     #[must_use]
