@@ -31,7 +31,7 @@ struct Key {
 impl Key {
     fn new(seed: u8) -> Self {
         Self {
-            signing: SigningKey::from_bytes(&[seed; 32].into()).unwrap(),
+            signing: SigningKey::from_slice(&[seed; 32]).unwrap(),
             id: vec![seed; 32],
         }
     }
@@ -48,7 +48,7 @@ impl Key {
     }
 
     fn cose_key(&self) -> Vec<u8> {
-        let point = self.signing.verifying_key().to_encoded_point(false);
+        let point = self.signing.verifying_key().to_sec1_point(false);
         let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
         cose.extend(point.x().unwrap());
         cose.extend([0x22, 0x58, 0x20]);
