@@ -289,7 +289,7 @@ pub mod pwned {
             // scan:ignore RS007 the Pwned Passwords range API defines SHA-1; the digest only picks a k-anonymity bucket
             let mut digest = Sha1::digest(password.as_bytes()); // scan:ignore RS026 not stored: an API lookup key, not a password hash
             let mut hex = [0_u8; HASH_LEN];
-            for (pair, byte) in hex.chunks_exact_mut(2).zip(digest.iter()) {
+            for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(digest.iter()) {
                 pair[0] = HEX[usize::from(byte >> 4)];
                 pair[1] = HEX[usize::from(byte & 0x0f)];
             }

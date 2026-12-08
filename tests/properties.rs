@@ -243,6 +243,150 @@ fn totp_check_never_panics_on_arbitrary_codes_and_accepts_its_own() {
     }
 }
 
+/// Stored WebAuthn rows are parsed bytes: random ones, and damaged real ones (0.6.0 fixtures).
+#[cfg(feature = "webauthn")]
+mod webauthn_rows {
+    use auth::webauthn::{
+        Credential, CredentialStore as _, MemoryStore, RelyingParty, UserHandle, upgrade_public_key,
+    };
+    use time::OffsetDateTime;
+
+    use super::{Rng, each_case};
+
+    const ROWS: &str = include_str!("fixtures/webauthn-0.6.0-rows.txt");
+
+    fn below(rng: &mut Rng, bound: usize) -> usize {
+        usize::try_from(rng.next() % u64::try_from(bound.max(1)).expect("fits")).expect("fits")
+    }
+
+    fn byte(rng: &mut Rng) -> u8 {
+        rng.next().to_le_bytes()[0]
+    }
+
+    /// The public key (column 4) of every fixture row.
+    fn real_keys() -> Vec<Vec<u8>> {
+        ROWS.lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let hex = line.split(' ').nth(4).expect("six fields");
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Random bytes, or a real value truncated, extended or with one byte changed.
+    fn damaged(rng: &mut Rng, real: &[u8]) -> Vec<u8> {
+        let mut bytes = real.to_vec();
+        match below(rng, 4) {
+            0 => {
+                let len = below(rng, 400);
+                bytes = (0..len).map(|_| byte(rng)).collect();
+                if let Some(first) = bytes.first_mut() {
+                    // Mostly a known tag, so that the body is parsed too.
+                    *first &= 0x83;
+                }
+            }
+            1 => bytes.truncate(below(rng, real.len())),
+            2 => bytes.push(byte(rng)),
+            _ => {
+                let at = below(rng, bytes.len());
+                if let Some(target) = bytes.get_mut(at) {
+                    *target ^= byte(rng);
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn upgrade_public_key_never_panics_and_its_result_is_current() {
+        let keys = real_keys();
+        assert_eq!(keys.len(), 5);
+        each_case(|seed, rng| {
+            let pick = below(rng, keys.len());
+            let input = damaged(rng, &keys[pick]);
+            if let Ok(Some(current)) = upgrade_public_key(&input) {
+                assert_eq!(upgrade_public_key(&current), Ok(None), "seed {seed}");
+                assert!(matches!(current.first(), Some(0x81..=0x83)), "seed {seed}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_damaged_row_never_panics_a_ceremony() {
+        let keys = real_keys();
+        let rp = RelyingParty::new("example.com").expect("valid");
+        let user = UserHandle::from_bytes(&[0x11; 64]).expect("64 bytes");
+        each_case(|seed, rng| {
+            let pick = below(rng, keys.len());
+            let credential = Credential {
+                id: vec![1; below(rng, 40)],
+                user: user.clone(),
+                label: rng.text(10),
+                transports: byte(rng),
+                public_key: damaged(rng, &keys[pick]),
+                // Half the cases keep a good state, so that the damaged key is reached.
+                state: if rng.next() & 1 == 1 {
+                    vec![0, 0, 0, 0, 0, 0, 1]
+                } else {
+                    damaged(rng, &[0, 0, 0, 0, 0, 0, 1])
+                },
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                last_used_at: None,
+                discoverable: rng.next() & 1 == 1,
+            };
+            let _ = credential.sign_count();
+            let mut credentials = MemoryStore::default();
+            assert!(credentials.insert(&credential).expect("infallible"));
+            let mut ceremonies = MemoryStore::default();
+            let Ok(options) = rp.start_authentication(&credentials, &mut ceremonies, &user) else {
+                return;
+            };
+            let response = answer(&options, &credential.id);
+            let result = rp.finish_authentication(
+                &mut credentials,
+                &mut ceremonies,
+                &user,
+                response.as_bytes(),
+                OffsetDateTime::UNIX_EPOCH,
+            );
+            assert!(result.is_err(), "seed {seed}: unsigned answer accepted");
+        });
+    }
+
+    /// An answer with the right challenge, origin, RP id and presence flag but no valid signature, so that
+    /// the stored key is parsed.
+    fn answer(options: &str, id: &[u8]) -> String {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+        use sha2::{Digest as _, Sha256};
+
+        let options: serde_json::Value = serde_json::from_str(options).expect("options");
+        let client = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": options["challenge"],
+            "origin": "https://example.com",
+        });
+        let mut data = Sha256::digest(b"example.com").to_vec();
+        data.extend([0x01, 0xff, 0xff, 0xff, 0xff]);
+        let id = B64.encode(id);
+        serde_json::json!({
+            "id": id,
+            "rawId": id,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": B64.encode(client.to_string()),
+                "authenticatorData": B64.encode(data),
+                "signature": B64.encode([0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]),
+            },
+        })
+        .to_string()
+    }
+}
+
 #[test]
 fn link_url_never_panics_and_keeps_the_token_in_the_fragment_only() {
     let token = token::Token::generate();

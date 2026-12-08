@@ -88,10 +88,10 @@ fn flow_pages_are_dated_and_name_real_modules() {
             .lines()
             .filter(|l| l.trim_start().starts_with("participant "))
         {
-            if let Some(tag) = line.split_once(" as ").map(|(_, t)| t.trim()) {
-                if let Some(name) = tag.strip_suffix(" [module]") {
-                    assert!(modules.contains(name), "{page}: no module {name}");
-                }
+            if let Some(tag) = line.split_once(" as ").map(|(_, t)| t.trim())
+                && let Some(name) = tag.strip_suffix(" [module]")
+            {
+                assert!(modules.contains(name), "{page}: no module {name}");
             }
         }
     }

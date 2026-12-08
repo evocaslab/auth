@@ -4,7 +4,7 @@ name = "evocaslab-auth"
 version = "0.6.0"
 edition = "2024"
 # MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
-rust-version = "1.87"
+rust-version = "1.89"
 description = "evocaslab auth primitives: Argon2id passwords, TOTP, WebAuthn, second-factor policy, tokens, recovery codes, throttles, secrets at rest, e-mail"
 repository = "https://github.com/evocaslab/auth"
 license = "MIT OR Apache-2.0"
@@ -20,9 +20,9 @@ name = "auth"
 default = []
 # QR codes for TOTP enrollment (`totp::qr_svg`, `totp::qr_text`); pulls in `qrcodegen`.
 qr = ["dep:qrcodegen"]
-# WebAuthn / FIDO2 security keys and passkeys as a second factor (`webauthn`); pulls in `webauthn_rp` (pure Rust,
-# RustCrypto) and `serde_json`.
-webauthn = ["dep:webauthn_rp", "dep:serde_json"]
+# WebAuthn / FIDO2 security keys and passkeys as a second factor (`webauthn`); pulls in `webauthn-rs-core` (MPL-2.0,
+# pure Rust, RustCrypto), `p256` and `p384` (rows stored by older versions), `url`, `serde` and `serde_json`.
+webauthn = ["dep:webauthn-rs-core", "dep:p256", "dep:p384", "dep:url", "dep:serde", "dep:serde_json"]
 # axum 0.8 glue for a cookie session (`axum`: `SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers);
 # pulls in `axum` and `axum-extra` (cookie only). The crate stays axum-free by default.
 axum = ["dep:axum", "dep:axum-extra"]
@@ -38,9 +38,15 @@ qrcodegen = { version = "1.8.0", optional = true }
 sha1 = "0.11"
 sha2 = "0.11.1"
 subtle = "2.6.1"
+serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
 time = { version = "0.3.55", default-features = false }
-webauthn_rp = { version = "0.3.0", optional = true, default-features = false, features = ["bin", "serde_relaxed", "serializable_server_state"] }
+url = { version = "2.5", optional = true }
+# Exact pin: this is the library's "experts only" API, which may change in a patch release.
+webauthn-rs-core = { version = "=0.6.2", optional = true }
+# Only to recover the `y` coordinate of an elliptic public key stored compressed.
+p256 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
 zeroize = { version = "1.9.1", features = ["derive"] }
 
 [lints.rust]
