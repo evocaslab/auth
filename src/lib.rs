@@ -14,6 +14,7 @@
 //! | [`second_factor`] | factor model shared by TOTP, security keys and recovery codes; `Policy` (off / optional / required + grace) and `decide` | recovery codes never satisfy `required`; the last primary factor cannot be removed |
 //! | `webauthn` (feature `webauthn`) | passkeys and security keys: registration and authentication ceremonies over `CredentialStore` and `CeremonyStore` | single-use ceremony, counter must grow, origin and RP ID checked, several credentials per user |
 //! | [`readiness`] | startup self-check: RP id vs public URL host, origins, secrets key | a misconfigured RP id strands passkeys; one log line and a list of reasons for `/auth/me` |
+//! | [`sign_in`] | the flow from password to full session: `Engine::password_step` -> `Next`, `begin` / `finish`, `may_change_factors` | one answer and one hash for every wrong password; lock per (login, client); pending by random token; no factor change from a pending session |
 //! | [`step_up`] | `StepUp`: password, TOTP code or fresh passkey assertion, typed `Outcome` | a TOTP code is accepted once; a stale assertion is refused |
 //! | [`email_link`] | one-time e-mail links: `Purpose`, `issue`, `check` -> `Outcome`; sign-in links bound to the asking browser, 8-digit code; `RevokeAll` for "this was not me" | `GET` never spends; a sign-in link is a first factor only; 5 wrong codes kill the link |
 //! | [`device`] | known devices for the new-device alert: `issue` a device cookie, `classify` -> `Seen` (`Known`, `New`, `Missing`), `alert` | only a successful sign-in alerts; digests only; forgotten after 400 days |
@@ -54,6 +55,7 @@ pub mod readiness;
 pub mod recovery;
 pub mod second_factor;
 pub mod secret;
+pub mod sign_in;
 pub mod step_up;
 pub mod throttle;
 pub mod token;
