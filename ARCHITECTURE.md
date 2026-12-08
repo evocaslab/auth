@@ -109,8 +109,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`).
 - A stored credential signs in only for the user it belongs to: the WebAuthn library checks neither the owner nor the
   user handle, `src/webauthn.rs` does (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
-- A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519); reading
-  stored bytes never panics (`tests/webauthn_stored.rs`, `tests/properties.rs`).
+- A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519, RSA over
+  8192 bits); reading stored bytes never panics (`tests/webauthn_stored.rs`, `tests/properties.rs`).
 - A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
   only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
 - A ceremony is single use and a security key's signature counter, when non-zero, must grow (`tests/webauthn.rs`).

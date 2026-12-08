@@ -8,7 +8,7 @@
 //! | `0x00` | 0.6.0 and older | Ed25519, 32 bytes: **not supported any more** |
 //! | `0x01`, `0x81` | 0.6.0, current | ES256: 32-byte `x`, then 1 if `y` is odd, else 0 |
 //! | `0x02`, `0x82` | 0.6.0, current | ES384: 48-byte `x`, then the same parity byte |
-//! | `0x03`, `0x83` | 0.6.0, current | RS256: `u16` LE length, modulus (big-endian), `u32` LE exponent |
+//! | `0x03`, `0x83` | 0.6.0, current | RS256: `u16` LE length, modulus (big-endian), `u32` LE exponent; over 1024 bytes of modulus **not supported** |
 //!
 //! The old encoding (`webauthn_rp` 0.3.0) appends two extension fields, `credProtect` (0..=3) and
 //! `hmac-secret` (0, or 1 and a bool); the current one ends with the key.
@@ -35,6 +35,8 @@ const RSA: u8 = 3;
 const OLD_PROTECT_UV: u8 = 3;
 /// RSA modulus length in bytes: 2048 to 16384 bits, as the old library stored it.
 const RSA_MODULUS: std::ops::RangeInclusive<usize> = 256..=2048;
+/// The longest modulus that can still verify: `rsa` refuses a key over 8192 bits.
+const RSA_MODULUS_VERIFIABLE: usize = 1024;
 /// Credential id length the old library accepted; still required.
 pub(super) const CREDENTIAL_ID: std::ops::RangeInclusive<usize> = 16..=1023;
 
@@ -101,7 +103,8 @@ fn rsa_key(n: &[u8], e: u32) -> Result<PublicKey> {
 impl Stored {
     /// Parse a `public_key` blob of either encoding.
     ///
-    /// [`Error::UnsupportedCredential`] for an Ed25519 row, [`Error::WebAuthn`] for anything unreadable.
+    /// [`Error::UnsupportedCredential`] for an Ed25519 row or an RSA modulus over 8192 bits,
+    /// [`Error::WebAuthn`] for anything unreadable.
     pub(super) fn decode(blob: &[u8]) -> Result<Self> {
         let mut rest = blob;
         let tag = byte(&mut rest)?;
@@ -140,6 +143,9 @@ impl Stored {
         }
         if !rest.is_empty() {
             return Err(corrupt());
+        }
+        if matches!(&key, PublicKey::Rsa { n, .. } if n.len() > RSA_MODULUS_VERIFIABLE) {
+            return Err(Error::UnsupportedCredential);
         }
         Ok(Self {
             key,

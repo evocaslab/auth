@@ -456,6 +456,128 @@ fn a_stored_passkey_must_verify_the_user_also_as_a_second_factor() {
     assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
 }
 
+/// The options of a second-factor login for a user who holds `rows`.
+fn second_factor_options(rows: &[&Credential]) -> Value {
+    let mut stores = Stores::default();
+    for credential in rows {
+        assert!(stores.credentials.insert(credential).unwrap());
+    }
+    serde_json::from_str(&start_login(&mut stores, &rp())).unwrap()
+}
+
+#[test]
+fn second_factor_options_ask_for_verification_when_a_passkey_is_allowed() {
+    let (passkey, passkey_key) = row("es256-discoverable");
+    let (security_key, _) = row("es256-second-factor");
+
+    // Second-factor keys only: unchanged.
+    let options = second_factor_options(&[&security_key]);
+    assert_eq!(options["userVerification"], "discouraged");
+
+    // Passkeys only: each must verify, so the browser is told so.
+    let options = second_factor_options(&[&passkey]);
+    assert_eq!(options["userVerification"], "required");
+    let mut stores = Stores::holding(&passkey);
+    stores
+        .login(&passkey_key, 0, Some(&owner()), SYNCED)
+        .unwrap();
+}
+
+#[test]
+fn a_mixed_set_signs_in_with_the_passkey_verified_and_the_security_key_not() {
+    let (passkey, passkey_key) = row("es256-discoverable");
+    let (security_key, hardware) = row("es256-second-factor");
+    let options = second_factor_options(&[&passkey, &security_key]);
+    assert_eq!(options["userVerification"], "preferred");
+
+    let mut stores = Stores::holding(&passkey);
+    assert!(stores.credentials.insert(&security_key).unwrap());
+    let counter = security_key.sign_count() + 1;
+    stores
+        .login(&hardware, counter, Some(&owner()), UP)
+        .unwrap();
+    stores
+        .login(&passkey_key, 0, Some(&owner()), SYNCED)
+        .unwrap();
+    // The passkey still has to verify: `SYNCED` without the verified bit.
+    let unverified = stores.login(&passkey_key, 0, Some(&owner()), 0x19);
+    assert!(
+        matches!(unverified, Err(Error::WebAuthn(_))),
+        "{unverified:?}"
+    );
+}
+
+#[test]
+fn an_unsupported_row_is_not_asked_for_at_login() {
+    let (old, _) = row("ed25519");
+    let (usable, _) = row("es256-second-factor");
+    // An unsupported passkey must not change what is asked of the others.
+    let old = Credential {
+        discoverable: true,
+        ..old
+    };
+    let options = second_factor_options(&[&old, &usable]);
+    assert_eq!(options["userVerification"], "discouraged");
+    let allowed = options["allowCredentials"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    assert_eq!(
+        allowed[0]["transports"],
+        json!(["nfc", "smart-card", "usb"])
+    );
+
+    let stores = Stores::holding(&old);
+    let mut ceremonies = MemoryStore::default();
+    assert_eq!(
+        rp().start_authentication(&stores.credentials, &mut ceremonies, &owner()),
+        Err(Error::UnsupportedCredential)
+    );
+}
+
+/// An RS256 `public_key` blob with a modulus of `len` bytes, in the old (`0x03`) or current (`0x83`) encoding.
+fn rsa_blob(tag: u8, len: u16) -> Vec<u8> {
+    let mut blob = vec![tag];
+    blob.extend(len.to_le_bytes());
+    blob.extend(vec![0xff; usize::from(len)]);
+    blob.extend(65_537_u32.to_le_bytes());
+    if tag & 0x80 == 0 {
+        blob.extend([0, 0]); // no extensions
+    }
+    blob
+}
+
+#[test]
+fn an_rsa_modulus_over_8192_bits_is_unsupported() {
+    assert!(upgrade_public_key(&rsa_blob(0x03, 1024)).unwrap().is_some());
+    assert_eq!(upgrade_public_key(&rsa_blob(0x83, 1024)), Ok(None));
+    for tag in [0x03, 0x83] {
+        for len in [1025, 2048] {
+            assert_eq!(
+                upgrade_public_key(&rsa_blob(tag, len)),
+                Err(Error::UnsupportedCredential),
+                "{tag:#x} {len}"
+            );
+        }
+        // A damaged one is still reported as damaged.
+        let mut truncated = rsa_blob(tag, 1025);
+        truncated.pop();
+        assert!(matches!(
+            upgrade_public_key(&truncated),
+            Err(Error::WebAuthn(_))
+        ));
+    }
+
+    let (row, _) = row("rs256");
+    let credential = Credential {
+        public_key: rsa_blob(0x03, 1025),
+        ..row
+    };
+    let mut stores = Stores::holding(&credential);
+    assert_eq!(
+        rp().start_authentication(&stores.credentials, &mut stores.ceremonies, &owner()),
+        Err(Error::UnsupportedCredential)
+    );
+}
+
 #[test]
 fn a_stored_credential_refuses_a_foreign_signature_origin_and_rp_id() {
     let (credential, key) = row("es256-second-factor");
