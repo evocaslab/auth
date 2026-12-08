@@ -1,6 +1,7 @@
 //! The attack suite against a small app on the engine (passes), then the same app with one hole at a
 //! time (each is found). Without the second half the suite could pass everything.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use auth::password::{Hasher, Params};
@@ -20,8 +21,16 @@ enum Hole {
     TellsUnknown,
     /// No dummy hash for an unknown login.
     SkipsHash,
-    /// Five failures lock the account for everybody.
+    /// Ten counted failures lock the account for everybody; one client counts five times at most.
     AccountLock,
+    /// Password attempts are not counted.
+    NoPasswordThrottle,
+    /// While locked, the right password answers differently.
+    LockOracle,
+    /// The second step takes any code.
+    AnyCode,
+    /// Codes are counted per pending sign-in only: a new password step resets the count.
+    PerPendingOnly,
     /// One pending sign-in per account: a new password step replaces it.
     OnePending,
     /// A pending sign-in may enrol a new factor.
@@ -38,7 +47,8 @@ struct Server {
     hole: Hole,
     engine: Engine<u64>,
     phc: String,
-    failures: usize,
+    /// Wrong passwords per client.
+    failures: HashMap<String, usize>,
     /// The newest pending token ([`Hole::OnePending`]) and a used one ([`Hole::Reusable`]).
     newest: String,
     used: String,
@@ -74,11 +84,18 @@ fn server(hole: Hole, params: Params) -> Server {
         config.account_factor_attempts = usize::MAX;
         config.client_attempts = usize::MAX;
     }
+    if hole == Hole::PerPendingOnly {
+        config.account_factor_attempts = usize::MAX;
+    }
+    if hole == Hole::NoPasswordThrottle {
+        config.password_attempts = usize::MAX;
+        config.client_attempts = usize::MAX;
+    }
     Server {
         hole,
         engine: Engine::new(hasher, Policy::Optional, config),
         phc,
-        failures: 0,
+        failures: HashMap::new(),
         newest: String::new(),
         used: String::new(),
     }
@@ -105,7 +122,16 @@ impl App for Server {
         match (self.hole, enrolled) {
             (Hole::TellsUnknown, None) => return reply(401, "no such account", Outcome::Refused),
             (Hole::Dead, _) | (Hole::SkipsHash, None) => return refused(),
-            (Hole::AccountLock, Some(_)) if self.failures >= 5 => return refused(),
+            (Hole::AccountLock, Some(_))
+                if self.failures.values().map(|n| (*n).min(5)).sum::<usize>() >= 10 =>
+            {
+                return refused();
+            }
+            (Hole::LockOracle, Some(_))
+                if password == PASSWORD && self.failures.get(client) >= Some(&5) =>
+            {
+                return reply(429, "locked", Outcome::Refused);
+            }
             _ => {}
         }
         let found = enrolled.map(|(id, totp)| Found {
@@ -134,7 +160,7 @@ impl App for Server {
             },
             Err(Refused::Throttled { .. }) => reply(429, "slow down", Outcome::Refused),
             Err(_) => {
-                self.failures += 1;
+                *self.failures.entry(client.to_owned()).or_default() += 1;
                 refused()
             }
         }
@@ -150,7 +176,8 @@ impl App for Server {
         let Ok(attempt) = self.engine.begin(pending, client, now()) else {
             return refused();
         };
-        if code == Code::Wrong || self.engine.finish(attempt, Factor::Totp, now()).is_err() {
+        let wrong = code == Code::Wrong && self.hole != Hole::AnyCode;
+        if wrong || self.engine.finish(attempt, Factor::Totp, now()).is_err() {
             return refused();
         }
         pending.clone_into(&mut self.used);
@@ -196,11 +223,25 @@ fn every_hole_is_found() {
         (Hole::EnrolsWhilePending, Rule::NoEnrolWhilePending),
         (Hole::Reusable, Rule::SingleUse),
         (Hole::Unlimited, Rule::CodeThrottle),
+        (Hole::PerPendingOnly, Rule::CodeThrottle),
+        (Hole::AnyCode, Rule::SecondStepProof),
+        (Hole::NoPasswordThrottle, Rule::PasswordThrottle),
+        (Hole::LockOracle, Rule::PasswordThrottle),
         (Hole::Dead, Rule::Setup),
     ] {
         let report = check(hole);
         assert!(report.broke(rule), "{rule:?} not found: {report:?}");
     }
+}
+
+#[test]
+fn an_app_on_the_engine_passes_the_timing_too() {
+    let limits = Limits {
+        lock_probes: 6,
+        timing_samples: 5,
+        ..Limits::default()
+    };
+    run(|| server(Hole::None, Params::cheap()), &limits).assert_passed();
 }
 
 #[test]

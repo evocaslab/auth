@@ -66,7 +66,8 @@ Rust 1.89, the crate's minimum); `axum` adds the `axum` module, the generic cook
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`);
 `testkit` (no dependencies, for `[dev-dependencies]`) adds attack checks an app runs against its own sign-in routes:
 implement `testkit::App`, then `testkit::run(fresh_app, &Limits::default()).assert_passed()`. It probes equal answers
-and timing, third-party lock-out, pending sign-in survival and single use, enrolment while pending, code guessing.
+and timing, password and code guessing, third-party lock-out, wrong codes and made-up pending sign-ins, pending sign-in
+survival and single use, enrolment while pending. A pass is not proof: it cannot see what the app stores.
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
 
