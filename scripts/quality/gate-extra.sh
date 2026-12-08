@@ -13,6 +13,6 @@ extra_stages() {
   if [[ "$1" == "full" ]]; then
     stage cargo-doc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
     stage cargo-test cargo test --all-features --locked
-    stage cargo-deny cargo deny check
+    stage cargo-deny cargo deny --all-features check # optional dependencies too
   fi
 }

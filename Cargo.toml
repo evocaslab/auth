@@ -39,7 +39,8 @@ sha1 = "0.11"
 sha2 = "0.11.1"
 subtle = "2.6.1"
 serde = { version = "1", optional = true, features = ["derive"] }
-serde_json = { version = "1", optional = true }
+# Floor 1.0.157: RUSTSEC-2026-0649, -0650 (stack overflow on untrusted JSON) and -0659.
+serde_json = { version = "1.0.157", optional = true }
 time = { version = "0.3.55", default-features = false }
 url = { version = "2.5", optional = true }
 # Exact pin: this is the library's "experts only" API, which may change in a patch release.
