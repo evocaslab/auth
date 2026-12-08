@@ -1,0 +1,498 @@
+//! The sign-in flow between the password and a full session, so no app writes its own state machine.
+//!
+//! [`Engine::password_step`] takes what the user typed and what the app found for that login name, and
+//! answers with a [`Next`]: signed in, or a pending sign-in identified by a random token. A second step
+//! is [`Engine::begin`] (counts the attempt), the app's own factor check (TOTP, passkey, recovery
+//! code), then [`Engine::finish`] or [`Engine::finish_enrolment`].
+//!
+//! The app loads accounts and verifies factors; the engine owns the order, the answers and the limits.
+//! Pending sign-ins and counters live in memory, like [`crate::throttle`]: one server process, reset on
+//! restart. The engine keeps no full session.
+//!
+//! Rules (each one has a test in `tests/sign_in.rs`):
+//!
+//! - an unknown login, a wrong password, an over-long password and a locked login all answer
+//!   [`Refused::Wrong`] after one Argon2 verification;
+//! - the password lock is per (login, client), so nobody can lock another person out of an account;
+//! - a pending sign-in is found only by its random token, never by the typed login, and a failed
+//!   password attempt does not touch it;
+//! - every second step is counted before the factor is checked, per pending sign-in and per account
+//!   (only someone who knows the password can reach that count);
+//! - a pending sign-in is single use, and [`may_change_factors`] refuses it any factor change once the
+//!   account has a confirmed factor.
+//!
+//! The equal cost holds for stored hashes made with the engine's parameters: rehash when
+//! [`Passed::rehash`] says so. The app's own account lookup must not take visibly longer for one case
+//! than for the other.
+//!
+//! # Examples
+//!
+//! ```
+//! use auth::password::{Hasher, Params};
+//! use auth::second_factor::{Account, Enrolled, Factor, Policy};
+//! use auth::sign_in::{Config, Engine, Found, Next, Typed};
+//! use time::OffsetDateTime;
+//!
+//! let hasher = Hasher::new(Params::cheap())?;
+//! let phc = hasher.hash("correct horse battery")?;
+//! let engine: Engine<u64> = Engine::new(hasher, Policy::Optional, Config::default());
+//! let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)?;
+//! let account = Account { created_at: now, enrolled: Enrolled { totp: true, ..Enrolled::default() } };
+//!
+//! let typed = Typed { login: "ann@example.com", password: "correct horse battery", client: "203.0.113.7" };
+//! let found = Found { id: 7, password_hash: Some(&phc), account };
+//! let Ok(passed) = engine.password_step(typed, Some(found), now) else { panic!("right password") };
+//! let Next::SecondFactor { pending, .. } = passed.next else { panic!("a factor is enrolled") };
+//!
+//! let Ok(attempt) = engine.begin(&pending, typed.client, now) else { panic!("pending is fresh") };
+//! // ... the app checks the code for `attempt.account()`, then, only when it is right:
+//! assert_eq!(engine.finish(attempt, Factor::Totp), Ok(7));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use time::{Duration, OffsetDateTime};
+use zeroize::Zeroizing;
+
+use crate::password::{Hasher, MAX_PASSWORD_LEN};
+use crate::second_factor::{Account, Decision, Enrolled, Factor, Policy, decide};
+use crate::throttle::Throttle;
+use crate::token::Token;
+
+/// Longest login name looked at; longer input is refused without being remembered.
+const MAX_LOGIN_LEN: usize = 320;
+
+/// The limits of one app's sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Password attempts per (login, client) within [`Config::window`] before the lock.
+    pub password_attempts: usize,
+    /// Password and second-step attempts per client within [`Config::window`], over all logins.
+    pub client_attempts: usize,
+    /// Second-step attempts per account within [`Config::window`], over all pending sign-ins.
+    pub account_factor_attempts: usize,
+    /// The window of the three counts above.
+    pub window: Duration,
+    /// How long a pending sign-in lives.
+    pub pending_ttl: Duration,
+    /// Second-step attempts per pending sign-in.
+    pub pending_attempts: u32,
+    /// Pending sign-ins one account may hold; the oldest goes first.
+    pub pending_per_account: usize,
+}
+
+impl Default for Config {
+    /// 5 per (login, client), 50 per client and 10 second steps per account in 15 minutes; a pending
+    /// sign-in lives 5 minutes with 5 attempts; 5 per account.
+    fn default() -> Self {
+        Self {
+            password_attempts: 5,
+            client_attempts: 50,
+            account_factor_attempts: 10,
+            window: Duration::minutes(15),
+            pending_ttl: Duration::minutes(5),
+            pending_attempts: 5,
+            pending_per_account: 5,
+        }
+    }
+}
+
+/// What the user sent at the password step.
+#[derive(Clone, Copy)]
+pub struct Typed<'a> {
+    /// The login name as typed (the engine trims and lower-cases it for its counters).
+    pub login: &'a str,
+    /// The password.
+    pub password: &'a str,
+    /// The client address, taken from a proxy header only when the peer is the trusted proxy. Pass an
+    /// IPv6 address as its `/64` prefix, or one user of such a network has endless "clients".
+    pub client: &'a str,
+}
+
+impl std::fmt::Debug for Typed<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Typed")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the app found for the typed login; pass `None` to the engine when there is no such account.
+#[derive(Clone, Copy)]
+pub struct Found<'a, A> {
+    /// The app's account id.
+    pub id: A,
+    /// The stored PHC hash; `None` for an account without a password.
+    pub password_hash: Option<&'a str>,
+    /// The account facts for the second-factor decision.
+    pub account: Account,
+}
+
+impl<A: std::fmt::Debug> std::fmt::Debug for Found<'_, A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("id", &self.id)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A correct password.
+#[derive(Debug)]
+pub struct Passed<A> {
+    /// The stored hash uses other parameters: hash the password again and store it.
+    pub rehash: bool,
+    /// What happens next.
+    pub next: Next<A>,
+}
+
+/// The state after a correct password.
+#[derive(Debug)]
+pub enum Next<A> {
+    /// Create the full session.
+    SignedIn {
+        /// The account.
+        account: A,
+        /// A factor is required by this time: send the user to enrolment, with a way to postpone.
+        enrol_by: Option<OffsetDateTime>,
+    },
+    /// No session yet: ask for one of the factors.
+    SecondFactor {
+        /// The pending sign-in's token (give it to the browser; the engine keeps only its digest).
+        pending: Zeroizing<String>,
+        /// What the user may answer with, strongest first.
+        factors: Vec<Factor>,
+    },
+    /// No session yet: a factor is required and none is enrolled.
+    Enrol {
+        /// The pending sign-in's token; it may enrol a first factor and nothing else.
+        pending: Zeroizing<String>,
+    },
+}
+
+/// Why a step was refused. Show one message per variant and nothing finer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Wrong login or password; also the answer while a (login, client) pair is locked.
+    Wrong,
+    /// Too many attempts from this client, or too many second steps for the account.
+    Throttled {
+        /// For `Retry-After`.
+        retry_after: Duration,
+    },
+    /// The pending sign-in is unknown, expired, used up or not of this kind: start again.
+    Expired,
+}
+
+/// Which kind of session asks to change factors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    /// The password passed, the second step has not.
+    Pending,
+    /// A full session (ask for [`crate::step_up`] as well).
+    Full,
+}
+
+/// Whether a session may add, replace or remove a factor or the recovery codes. Call it on every
+/// enrol, confirm and remove path. `enrolled` is what the account has confirmed *now*, before the
+/// change: a pending session may only enrol the first factor.
+#[must_use]
+pub fn may_change_factors(session: SessionState, enrolled: &Enrolled) -> bool {
+    match session {
+        SessionState::Full => true,
+        SessionState::Pending => !enrolled.has_primary(),
+    }
+}
+
+/// A counted second-step attempt. Dropping it records a failure.
+#[derive(Debug)]
+#[must_use = "finish the attempt when the factor is right"]
+pub struct Attempt<A> {
+    digest: Vec<u8>,
+    account: A,
+}
+
+impl<A> Attempt<A> {
+    /// The account whose factor the app must check.
+    #[must_use]
+    pub fn account(&self) -> &A {
+        &self.account
+    }
+}
+
+struct Pending<A> {
+    account: A,
+    /// The factors offered; empty for a forced enrolment.
+    factors: Vec<Factor>,
+    pair: String,
+    created_at: OffsetDateTime,
+    attempts: u32,
+}
+
+struct State<A> {
+    pending: HashMap<Vec<u8>, Pending<A>>,
+    factor_attempts: HashMap<A, Vec<OffsetDateTime>>,
+}
+
+/// The sign-in flow of one app; one per service.
+pub struct Engine<A> {
+    hasher: Hasher,
+    policy: Policy,
+    config: Config,
+    pairs: Throttle,
+    clients: Throttle,
+    state: Mutex<State<A>>,
+}
+
+impl<A> std::fmt::Debug for Engine<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("policy", &self.policy)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The counter key; the length prefix keeps one pair from spelling another.
+fn pair_key(login: &str, client: &str) -> String {
+    let login = login.trim().to_lowercase();
+    format!("{}:{login}{client}", login.len())
+}
+
+impl<A: Clone + Eq + Hash> Engine<A> {
+    /// An engine with this hasher, second-factor policy and limits.
+    #[must_use]
+    pub fn new(hasher: Hasher, policy: Policy, config: Config) -> Self {
+        Self {
+            hasher,
+            policy,
+            config,
+            pairs: Throttle::new(config.password_attempts, config.window),
+            clients: Throttle::new(config.client_attempts, config.window),
+            state: Mutex::new(State {
+                pending: HashMap::new(),
+                factor_attempts: HashMap::new(),
+            }),
+        }
+    }
+
+    /// The hasher, for registration and password changes.
+    #[must_use]
+    pub fn hasher(&self) -> &Hasher {
+        &self.hasher
+    }
+
+    fn state(&self) -> MutexGuard<'_, State<A>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn client_allowed(&self, client: &str, now: OffsetDateTime) -> Result<(), Refused> {
+        self.clients
+            .check(client, now)
+            .map_err(|retry_after| Refused::Throttled { retry_after })
+    }
+
+    /// Check the password and decide what comes next.
+    ///
+    /// # Errors
+    /// [`Refused::Throttled`] when the client sent too much (before any account is looked at);
+    /// [`Refused::Wrong`] for everything else that is not a correct password.
+    pub fn password_step(
+        &self,
+        typed: Typed<'_>,
+        found: Option<Found<'_, A>>,
+        now: OffsetDateTime,
+    ) -> Result<Passed<A>, Refused> {
+        self.client_allowed(typed.client, now)?;
+        if typed.login.len() > MAX_LOGIN_LEN {
+            self.hasher.burn();
+            return Err(Refused::Wrong);
+        }
+        let pair = pair_key(typed.login, typed.client);
+        let open = self.pairs.check(&pair, now).is_ok();
+        let short = typed.password.chars().count() <= MAX_PASSWORD_LEN;
+        let known = found.and_then(|f| f.password_hash.map(|phc| (f.id, phc, f.account)));
+        let (id, phc, account) = match known {
+            Some((id, phc, account)) if open && short => {
+                if !self.hasher.verify(typed.password, phc) {
+                    return Err(Refused::Wrong);
+                }
+                (id, phc, account)
+            }
+            _ => {
+                self.hasher.burn();
+                return Err(Refused::Wrong);
+            }
+        };
+        let rehash = self.hasher.needs_rehash(phc);
+        let next = match decide(self.policy, &account, now) {
+            Decision::Proceed => self.signed_in(id, &pair, None),
+            Decision::EnrolSoon { deadline } => self.signed_in(id, &pair, Some(deadline)),
+            Decision::Challenge(factors) => Next::SecondFactor {
+                pending: self.insert(id, factors.clone(), pair, now),
+                factors,
+            },
+            Decision::EnrolNow => Next::Enrol {
+                pending: self.insert(id, Vec::new(), pair, now),
+            },
+            // Only a passkey sign-in answers this, never the password path; refuse if it ever does.
+            Decision::PasswordlessOff => return Err(Refused::Wrong),
+        };
+        Ok(Passed { rehash, next })
+    }
+
+    fn signed_in(&self, account: A, pair: &str, enrol_by: Option<OffsetDateTime>) -> Next<A> {
+        self.pairs.clear(pair);
+        Next::SignedIn { account, enrol_by }
+    }
+
+    fn insert(
+        &self,
+        account: A,
+        factors: Vec<Factor>,
+        pair: String,
+        now: OffsetDateTime,
+    ) -> Zeroizing<String> {
+        let token = Token::generate();
+        let ttl = self.config.pending_ttl;
+        let mut state = self.state();
+        state.pending.retain(|_, p| now - p.created_at < ttl);
+        let mut own: Vec<(OffsetDateTime, Vec<u8>)> = state
+            .pending
+            .iter()
+            .filter(|(_, p)| p.account == account)
+            .map(|(digest, p)| (p.created_at, digest.clone()))
+            .collect();
+        own.sort();
+        let excess = (own.len() + 1).saturating_sub(self.config.pending_per_account.max(1));
+        for (_, digest) in own.into_iter().take(excess) {
+            state.pending.remove(&digest);
+        }
+        state.pending.insert(
+            token.digest(),
+            Pending {
+                account,
+                factors,
+                pair,
+                created_at: now,
+                attempts: 0,
+            },
+        );
+        Zeroizing::new(token.expose().to_owned())
+    }
+
+    /// The account of a live pending sign-in (to show the challenge or start an enrolment).
+    #[must_use]
+    pub fn pending_account(&self, pending: &str, now: OffsetDateTime) -> Option<A> {
+        let digest = Token::parse(pending)?.digest();
+        self.state()
+            .pending
+            .get(&digest)
+            .filter(|p| now - p.created_at < self.config.pending_ttl)
+            .map(|p| p.account.clone())
+    }
+
+    /// Count one second-step attempt, before the app checks the factor, so parallel guesses cannot
+    /// pass the budget. Use it for the enrolment confirm too.
+    ///
+    /// # Errors
+    /// [`Refused::Throttled`] for a busy client or account; [`Refused::Expired`] for a pending sign-in
+    /// that is unknown, expired or out of attempts.
+    pub fn begin(
+        &self,
+        pending: &str,
+        client: &str,
+        now: OffsetDateTime,
+    ) -> Result<Attempt<A>, Refused> {
+        self.client_allowed(client, now)?;
+        let digest = Token::parse(pending).ok_or(Refused::Expired)?.digest();
+        let Config {
+            window,
+            pending_ttl,
+            pending_attempts,
+            account_factor_attempts,
+            ..
+        } = self.config;
+        let mut state = self.state();
+        let State {
+            pending,
+            factor_attempts,
+        } = &mut *state;
+        let entry = pending
+            .get_mut(&digest)
+            .filter(|p| now - p.created_at < pending_ttl && p.attempts < pending_attempts)
+            .ok_or(Refused::Expired)?;
+        factor_attempts.retain(|_, times| {
+            times.retain(|t| now - *t < window);
+            !times.is_empty()
+        });
+        let times = factor_attempts.entry(entry.account.clone()).or_default();
+        if times.len() >= account_factor_attempts {
+            let oldest = times.first().copied().unwrap_or(now);
+            return Err(Refused::Throttled {
+                retry_after: (oldest + window - now).max(Duration::seconds(1)),
+            });
+        }
+        times.push(now);
+        entry.attempts += 1;
+        Ok(Attempt {
+            account: entry.account.clone(),
+            digest,
+        })
+    }
+
+    /// The right factor was shown: consume the pending sign-in and create the full session.
+    ///
+    /// # Errors
+    /// [`Refused::Expired`]: the pending sign-in is gone (used by a parallel request, revoked) or did
+    /// not offer this factor.
+    pub fn finish(&self, attempt: Attempt<A>, factor: Factor) -> Result<A, Refused> {
+        let factor = match factor {
+            Factor::Passkey => Factor::WebAuthn,
+            other => other,
+        };
+        self.consume(attempt, |factors| factors.contains(&factor))
+    }
+
+    /// A first factor was confirmed on a forced enrolment: consume the pending sign-in. Call it
+    /// *before* saving the factor, with what the account has confirmed so far.
+    ///
+    /// # Errors
+    /// [`Refused::Expired`]: the pending sign-in is gone, is not an enrolment, or the account has a
+    /// confirmed factor by now ([`may_change_factors`]).
+    pub fn finish_enrolment(&self, attempt: Attempt<A>, enrolled: &Enrolled) -> Result<A, Refused> {
+        let allowed = may_change_factors(SessionState::Pending, enrolled);
+        self.consume(attempt, |factors| allowed && factors.is_empty())
+    }
+
+    fn consume(
+        &self,
+        attempt: Attempt<A>,
+        accepts: impl FnOnce(&[Factor]) -> bool,
+    ) -> Result<A, Refused> {
+        let pair = {
+            let mut state = self.state();
+            let entry = state.pending.get(&attempt.digest).ok_or(Refused::Expired)?;
+            if !accepts(&entry.factors) {
+                return Err(Refused::Expired);
+            }
+            let entry = state
+                .pending
+                .remove(&attempt.digest)
+                .ok_or(Refused::Expired)?;
+            state.factor_attempts.remove(&entry.account);
+            entry.pair
+        };
+        self.pairs.clear(&pair);
+        Ok(attempt.account)
+    }
+
+    /// Drop every pending sign-in of an account: call it on a password change, a factor reset and
+    /// "sign out everywhere".
+    pub fn revoke(&self, account: &A) {
+        self.state().pending.retain(|_, p| p.account != *account);
+    }
+}

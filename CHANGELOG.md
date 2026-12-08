@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added
+
+- `sign_in::Engine`: the flow from the password to a full session, so an app keeps no state machine of its own. One
+  answer and one hash for unknown, wrong, over-long and locked; the lock is per (login, client); pending sign-ins by
+  random token; second steps counted before the check, per pending sign-in and per account; `may_change_factors`.
+  In memory, so one server process.
+
 ### Changed
 
 - New enrolments (security keys and passkeys) no longer offer EdDSA (Ed25519); ES256 is offered first, then ES384 and

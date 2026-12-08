@@ -84,11 +84,13 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
 | `src/federation.rs` | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in` -> `Decision`, `may_link`, `may_unlink`, `assurance` -> `Assurance`; no protocol, pure |
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
+| `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
 | `src/webauthn.rs` | feature `webauthn`: `RelyingParty` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage and no clock |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
+| `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
 | `tests/properties.rs` | parsers of client text never panic and round-trip |
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
@@ -100,6 +102,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 
 ## Invariants
 
+- In `sign_in`, every wrong password costs one Argon2 verification and gets one answer, nobody can lock another
+  person's account, and a pending sign-in never changes factors once one is confirmed (`tests/sign_in.rs`).
 - No module reads the clock, the environment or a database: the app passes `now` and implements the traits.
 - A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
   only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
@@ -117,9 +121,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 
 ## Context map
 
-Three contexts inside one crate; each owns the modules below, and `tests/context_map.rs` fails when a `src/` module
+Four contexts inside one crate; each owns the modules below, and `tests/context_map.rs` fails when a `src/` module
 is in none of them or a listed module is gone. Dependency direction: `factors` and `sessions` may use `identity`, `sessions` never `factors`;
-`identity` uses neither. Their words are in the Vocabulary table below.
+`identity` uses neither, and `flow` sits on top of all three. Their words are in the Vocabulary table below.
 
 <!-- context-map:start -->
 | Context | Owns (`src/`) | Glossary terms |
@@ -127,6 +131,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `axum` | token, session, e-mail link, known device, mail |
+| flow | `sign_in` | pending sign-in, second step |
 <!-- context-map:end -->
 
 ## Vocabulary
