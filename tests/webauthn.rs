@@ -488,6 +488,29 @@ impl Stores {
 }
 
 #[test]
+fn new_enrolments_offer_es256_first_and_no_ed25519() {
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let second_factor = rp()
+        .start_registration(&stores.credentials, &mut stores.ceremonies, &info(&user))
+        .unwrap();
+    let passkey = rp()
+        .start_passkey_registration(&stores.credentials, &mut stores.ceremonies, &info(&user))
+        .unwrap();
+    for options in [second_factor, passkey] {
+        let options: Value = serde_json::from_str(&options).unwrap();
+        let offered: Vec<i64> = options["pubKeyCredParams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|param| param["alg"].as_i64().unwrap())
+            .collect();
+        // COSE ids: ES256, ES384, RS256. EdDSA (-8) does not convert to `webauthn-rs`.
+        assert_eq!(offered, [-7, -35, -257]);
+    }
+}
+
+#[test]
 fn a_passkey_registration_asks_for_a_resident_verified_credential_and_is_marked() {
     let (user, key) = (UserHandle::generate(), Key::new(1));
     let mut stores = Stores::default();

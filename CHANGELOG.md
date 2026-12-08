@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Changed
+
+- New enrolments (security keys and passkeys) no longer offer EdDSA (Ed25519); ES256 is offered first, then ES384 and
+  RS256. First step of the move to `webauthn-rs`, which cannot take over a stored Ed25519 key. Stored Ed25519 keys still
+  sign in. __Migration__: nothing to change in code; an authenticator that only does Ed25519 can no longer be enrolled,
+  and a user with an Ed25519 key enrols a new one before the switch.
+
 ## [0.6.0] - 2026-12-06
 
 ### Changed

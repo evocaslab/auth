@@ -43,7 +43,8 @@ use webauthn_rp::request::auth::{
     NonDiscoverableCredentialRequestOptions,
 };
 use webauthn_rp::request::register::{
-    PublicKeyCredentialUserEntity, RegistrationVerificationOptions, UserHandle64, Username,
+    CoseAlgorithmIdentifier, PublicKeyCredentialUserEntity, RegistrationVerificationOptions,
+    UserHandle64, Username,
 };
 use webauthn_rp::request::{
     AsciiDomain, Credentials as _, DomainOrigin, PublicKeyCredentialDescriptor, RpId,
@@ -504,13 +505,18 @@ impl RelyingParty {
                 .transpose()
                 .map_err(refused)?,
         };
-        let options = if passkey {
+        let mut options = if passkey {
             webauthn_rp::PublicKeyCredentialCreationOptions::passkey(&self.id, entity, exclude)
         } else {
             webauthn_rp::PublicKeyCredentialCreationOptions::second_factor(
                 &self.id, entity, exclude,
             )
         };
+        // No new Ed25519 keys: a stored one cannot be converted to `webauthn-rs`. ES256 comes first
+        // once EdDSA is gone. Keys already stored still sign in.
+        options.pub_key_cred_params = options
+            .pub_key_cred_params
+            .remove(CoseAlgorithmIdentifier::Eddsa);
         let (server, client) = options.start_ceremony().map_err(refused)?;
         let key = challenge_key(server.sent_challenge());
         let expires = to_time(server.expiration());
