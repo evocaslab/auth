@@ -54,7 +54,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | Feature | Adds | Pulls in |
 | --- | --- | --- |
 | `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
-| `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn_rp`, `serde_json` |
+| `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn-rs-core`, `p256`, `p384`, `url`, `serde`, `serde_json` |
 | `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
 
 Flows and states: [sign-in](docs/architecture/flows/sign-in.md), [passkey ceremonies](docs/architecture/flows/passkey.md),
@@ -86,7 +86,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
-| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage and no clock |
+| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs` |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
@@ -96,6 +96,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
 | `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |
 | `tests/context_map.rs` | the context map below against `src/` |
 | `tests/architecture_pins.rs` | codemap, feature table and flow participants against the code |
@@ -104,7 +105,12 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 
 - In `sign_in`, every wrong password costs one Argon2 verification and gets one answer, nobody can lock another
   person's account, and a pending sign-in never changes factors once one is confirmed (`tests/sign_in.rs`).
-- No module reads the clock, the environment or a database: the app passes `now` and implements the traits.
+- No module reads the clock, the environment or a database: the app passes `now` and implements the traits. One
+  exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`).
+- A stored credential signs in only for the user it belongs to: the WebAuthn library checks neither the owner nor the
+  user handle, `src/webauthn.rs` does (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
+- A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519, RSA over
+  8192 bits); reading stored bytes never panics (`tests/webauthn_stored.rs`, `tests/properties.rs`).
 - A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
   only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
 - A ceremony is single use and a security key's signature counter, when non-zero, must grow (`tests/webauthn.rs`).

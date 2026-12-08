@@ -8,6 +8,9 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `webauthn::upgrade_public_key`: rewrite a stored public key in the current encoding (optional).
+- `Error::UnsupportedCredential` and `webauthn::PasswordlessError::UnsupportedCredential`: a stored Ed25519 key, or
+  an RSA key over 8192 bits.
 - `sign_in::Engine`: the flow from the password to a full session, so an app keeps no state machine of its own. One
   answer and one hash for unknown, wrong, over-long and locked; the lock is per (login, client); pending sign-ins by
   random token; second steps counted before the check, per pending sign-in and per account; `may_change_factors`.
@@ -15,15 +18,38 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Fixed
 
+- The `webauthn` feature requires `serde_json` 1.0.157 or later (RUSTSEC-2026-0649, -0650, -0659); the gate's
+  `cargo deny` now checks all features, so it sees optional dependencies.
 - `throttle::Throttle` keeps at most `max_attempts` times per key: a client that keeps sending after the refusal no
   longer grows memory.
 
 ### Changed
 
+- __Breaking:__ the `webauthn` feature runs on `webauthn-rs-core` 0.6.2 instead of `webauthn_rp`
+  ([decision 0002](docs/decisions/0002-webauthn-webauthn-rs-core.md)); `rsa` 0.9 and `crypto-bigint` 0.5 leave the
+  tree and the three advisory exceptions with them. The traits, `Credential` and the ceremony methods are unchanged.
+  __Migration__:
+  - Rust 1.89 or newer (was 1.87).
+  - MPL-2.0 crates are in the tree (`webauthn-rs-core`, `webauthn-rs-proto`, `webauthn-attestation-ca`,
+    `crypto-glue`): an app with a licence gate adds a per-crate exception for each.
+  - Stored ES256, ES384 and RS256 credentials sign in unchanged. Stored Ed25519 ones are refused with
+    `Error::UnsupportedCredential`: that user signs in another way and enrols again. Count them first, by the first
+    byte of `public_key` (`0` = Ed25519; the queries are in the `webauthn` module doc).
+  - New and upgraded rows use an encoding that older versions cannot read: after a rollback they do not sign in.
+  - Ceremonies started before the upgrade fail; the user starts again (at most five minutes of them).
+  - A passkey used as a second factor must now verify the user: `start_authentication` asks for `required` when only
+    passkeys are allowed and `preferred` for passkeys next to security keys (else `discouraged`, as before). It no
+    longer lists unsupported rows in `allowCredentials`.
+  - `RelyingParty::with_origins` takes origins only (`https://host[:port]`), no path, query or missing scheme.
+  - User and display names are refused when empty or with control characters; no other normalization is applied.
+  - A new RS256 enrolment needs a 2048-bit key. Stored longer ones sign in up to 8192 bits; over that they are
+    refused with `Error::UnsupportedCredential` (first byte `3`, modulus length over 1024 in the next two bytes,
+    little-endian).
+  - Extension outputs the client sends unasked are ignored, no longer refused.
 - New enrolments (security keys and passkeys) no longer offer EdDSA (Ed25519); ES256 is offered first, then ES384 and
-  RS256. First step of the move to `webauthn-rs`, which cannot take over a stored Ed25519 key. Stored Ed25519 keys still
-  sign in. __Migration__: nothing to change in code; an authenticator that only does Ed25519 can no longer be enrolled,
-  and a user with an Ed25519 key enrols a new one before the switch.
+  RS256. First step of the move to `webauthn-rs`, which cannot take over a stored Ed25519 key. __Migration__: nothing
+  to change in code; an authenticator that only does Ed25519 can no longer be enrolled, and a user with an Ed25519 key
+  enrols a new one before the switch.
 
 ## [0.6.0] - 2026-12-06
 

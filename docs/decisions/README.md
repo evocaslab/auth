@@ -8,4 +8,5 @@ accepted, rejected, deprecated or superseded with `superseded_by`, `date`, `reop
 
 A decision is never edited away: a later one supersedes it and says so.
 
-- [0001: WebAuthn: `webauthn_rp`, verify-only, behind a feature](0001-webauthn-webauthn-rp.md)
+- [0001: WebAuthn: `webauthn_rp`, verify-only, behind a feature](0001-webauthn-webauthn-rp.md) (superseded by 0002)
+- [0002: WebAuthn: `webauthn-rs-core`, pinned, with our own decoder for stored rows](0002-webauthn-webauthn-rs-core.md)

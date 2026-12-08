@@ -172,7 +172,7 @@ repos:
         stages: [pre-push]
     -   id: cargo-deny
         name: cargo deny
-        entry: cargo deny check
+        entry: cargo deny --all-features check
         language: system
         files: ^(Cargo\.(toml|lock)|deny\.toml)$
         pass_filenames: false
