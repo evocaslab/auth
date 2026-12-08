@@ -17,6 +17,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Fixed
 
+- The `webauthn` feature requires `serde_json` 1.0.157 or later (RUSTSEC-2026-0649, -0650, -0659); the gate's
+  `cargo deny` now checks all features, so it sees optional dependencies.
 - `throttle::Throttle` keeps at most `max_attempts` times per key: a client that keeps sending after the refusal no
   longer grows memory.
 
