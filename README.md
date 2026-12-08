@@ -63,7 +63,8 @@ assert!(hasher.verify("correct horse battery", &phc));
 ```
 
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
-`webauthn` module (pulls in `webauthn_rp`, `serde_json`); `axum` adds the `axum` module, the generic cookie-session glue
+`webauthn` module (pulls in `webauthn-rs-core`, MPL-2.0, with `p256`, `p384`, `url`, `serde`, `serde_json`; needs
+Rust 1.89, the crate's minimum); `axum` adds the `axum` module, the generic cookie-session glue
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`).
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
@@ -103,7 +104,10 @@ const credential = await navigator.credentials.create({ publicKey });          /
 await fetch(url, { method: "POST", body: JSON.stringify(credential.toJSON()) });
 ```
 
-Why `webauthn_rp` and the guidance behind the settings: [docs/decisions/0001](docs/decisions/0001-webauthn-webauthn-rp.md).
+Why `webauthn-rs-core` and what the wrapper checks itself:
+[docs/decisions/0002](docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
+unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
+the `webauthn` module doc says how to count and, if wanted, convert stored rows.
 Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
 recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
 
