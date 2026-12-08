@@ -247,8 +247,8 @@ pub fn run<A: App>(mut fresh: impl FnMut() -> A, limits: &Limits) -> Report {
     }
     same_answer(&mut fresh, &mut clients, limits, &mut report);
     same_cost(&mut fresh, &mut clients, limits, &mut report);
-    password_throttle(&mut fresh(), &mut clients, limits, &mut report);
-    no_third_party_lock(&mut fresh(), &mut clients, limits, &mut report);
+    password_throttle(&mut fresh, &mut clients, limits, &mut report);
+    no_third_party_lock(&mut fresh, &mut clients, limits, &mut report);
     pending_survives(&mut fresh(), &mut clients, limits, &mut report);
     second_step_proof(&mut fresh(), &mut clients, &mut report);
     no_enrol_while_pending(&mut fresh(), &mut clients, &mut report);
@@ -441,48 +441,72 @@ fn same_cost<A: App>(
     );
 }
 
+/// Both accounts: an app may lock on one sign-in path and not on the other.
 fn password_throttle<A: App>(
-    app: &mut A,
+    fresh: &mut impl FnMut() -> A,
     clients: &mut Clients,
     limits: &Limits,
     report: &mut Report,
 ) {
-    let user = app.accounts().plain;
-    let them = clients.next();
-    let wrong = burst(app, &user.login, limits.lock_probes, Some(&them), clients);
-    let right = app.sign_in(&user.login, &user.password, &them);
-    report.require(
-        right.outcome == Outcome::Refused,
-        Rule::PasswordThrottle,
-        format!(
-            "after {} wrong passwords the same client still signs in",
-            limits.lock_probes
-        ),
-    );
-    report.require(
-        right.outcome != Outcome::Refused || wrong.as_ref() == Some(&right),
-        Rule::PasswordThrottle,
-        format!("while locked the right password answers {right:?}, a wrong one {wrong:?}"),
-    );
+    let accounts = fresh().accounts();
+    for user in [accounts.plain, accounts.with_factor] {
+        let mut app = fresh();
+        let them = clients.next();
+        let _last = burst(
+            &mut app,
+            &user.login,
+            limits.lock_probes,
+            Some(&them),
+            clients,
+        );
+        // One more, so that an app limiting at exactly `lock_probes` is past its limit for both.
+        let wrong = app.sign_in(&user.login, WRONG, &them);
+        let right = app.sign_in(&user.login, &user.password, &them);
+        report.require(
+            right.outcome == Outcome::Refused,
+            Rule::PasswordThrottle,
+            format!(
+                "after {} wrong passwords the same client still passes for {}",
+                limits.lock_probes, user.login
+            ),
+        );
+        report.require(
+            right.outcome != Outcome::Refused || wrong == right,
+            Rule::PasswordThrottle,
+            format!("while locked the right password answers {right:?}, a wrong one {wrong:?}"),
+        );
+    }
 }
 
+/// One client hammering and many clients trying once each are different attacks: both are run.
 fn no_third_party_lock<A: App>(
-    app: &mut A,
+    fresh: &mut impl FnMut() -> A,
     clients: &mut Clients,
     limits: &Limits,
     report: &mut Report,
 ) {
-    let user = app.accounts().plain;
-    let _last = burst(app, &user.login, limits.lock_probes, None, clients);
-    let reply = app.sign_in(&user.login, &user.password, &clients.next());
-    report.require(
-        reply.outcome == Outcome::SignedIn,
-        Rule::NoThirdPartyLock,
-        format!(
-            "after {} wrong passwords from other clients the user gets status {}",
-            limits.lock_probes, reply.status
-        ),
-    );
+    for spread in [false, true] {
+        let mut app = fresh();
+        let user = app.accounts().plain;
+        let one = (!spread).then(|| clients.next());
+        let _last = burst(
+            &mut app,
+            &user.login,
+            limits.lock_probes,
+            one.as_deref(),
+            clients,
+        );
+        let reply = app.sign_in(&user.login, &user.password, &clients.next());
+        let from = if spread { "many clients" } else { "one client" };
+        report.require(
+            reply.outcome == Outcome::SignedIn,
+            Rule::NoThirdPartyLock,
+            format!(
+                "after {} wrong passwords from {from} the user gets status {}",
+                limits.lock_probes, reply.status
+            ),
+        );
+    }
 }
 
 fn pending_survives<A: App>(
@@ -496,6 +520,8 @@ fn pending_survives<A: App>(
         return;
     };
     let user = app.accounts().with_factor;
+    let them = clients.next();
+    let _last = burst(app, &user.login, limits.lock_probes, Some(&them), clients);
     let _last = burst(app, &user.login, limits.lock_probes, None, clients);
     // Someone who stole the password starts their own sign-in.
     let _theirs = app.sign_in(&user.login, &user.password, &clients.next());
@@ -571,6 +597,7 @@ fn single_use<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
 fn code_throttle<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, report: &mut Report) {
     let user = app.accounts().with_factor;
     let mut current: Option<(String, String)> = None;
+    let mut guessed: Vec<(String, String)> = Vec::new();
     let mut accepted = false;
     for guess in 0..limits.code_attempts {
         if guess % CODES_PER_PENDING == 0 {
@@ -580,6 +607,7 @@ fn code_throttle<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, re
                 Outcome::Pending(token) => Some((token, client)),
                 _ => None,
             };
+            guessed.extend(current.clone());
         }
         if let Some((token, client)) = &current {
             accepted |= app.second_step(token, Code::Wrong, client).outcome != Outcome::Refused;
@@ -590,14 +618,24 @@ fn code_throttle<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, re
         Rule::SecondStepProof,
         "a wrong code was accepted",
     );
+    // The right code on a new pending sign-in (when one is still given) and on guessed ones.
     let client = clients.next();
-    if let Outcome::Pending(token) = app.sign_in(&user.login, &user.password, &client).outcome {
+    let new = match app.sign_in(&user.login, &user.password, &client).outcome {
+        Outcome::Pending(token) => Some((token, client)),
+        _ => None,
+    };
+    let last = guessed.pop();
+    for (token, client) in new
+        .into_iter()
+        .chain(guessed.into_iter().take(1))
+        .chain(last)
+    {
         let reply = app.second_step(&token, Code::Right, &client);
         report.require(
             reply.outcome == Outcome::Refused,
             Rule::CodeThrottle,
             format!(
-                "after {} wrong codes a new pending sign-in still takes the right one",
+                "after {} wrong codes the right one still signs in",
                 limits.code_attempts
             ),
         );
