@@ -23,8 +23,8 @@ pub enum Error {
     /// A WebAuthn ceremony or response was refused (malformed, expired, wrong origin, bad signature, replayed
     /// counter, unknown credential); the text names the check and is for logs, not for the user.
     WebAuthn(String),
-    /// A stored WebAuthn credential uses an algorithm that is no longer supported (Ed25519): it never signs in,
-    /// the user enrols the key again.
+    /// A stored WebAuthn credential uses a key that is no longer supported (Ed25519, or RSA over 8192 bits): it
+    /// never signs in, the user enrols the key again.
     UnsupportedCredential,
     /// The app's credential or ceremony store failed; the text is the store's own error.
     Store(String),

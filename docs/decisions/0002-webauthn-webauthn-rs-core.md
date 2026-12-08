@@ -39,8 +39,8 @@ low-level library leaves to the caller is ours and tested:
 
 Rows stored by 0.6.0 and older are read by our decoder (`src/webauthn/stored.rs`), only the fields needed to verify,
 with `p256` / `p384` to decompress a point. They are not rewritten at login; `upgrade_public_key` rewrites one on
-request. The current encoding sets the high bit of the first byte, so the two never overlap. Old Ed25519 rows are
-refused (`Error::UnsupportedCredential`).
+request. The current encoding sets the high bit of the first byte, so the two never overlap. Old Ed25519 rows and RSA
+keys over 8192 bits (the `rsa` crate cannot verify them) are refused (`Error::UnsupportedCredential`).
 
 MPL-2.0 is allowed by crate name in `deny.toml`, for `webauthn-rs-core`, `webauthn-rs-proto`,
 `webauthn-attestation-ca` and `crypto-glue` only.

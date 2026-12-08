@@ -106,8 +106,8 @@ await fetch(url, { method: "POST", body: JSON.stringify(credential.toJSON()) });
 
 Why `webauthn-rs-core` and what the wrapper checks itself:
 [docs/decisions/0002](docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
-unchanged, except Ed25519 ones (`Error::UnsupportedCredential`: the user enrols again); the `webauthn` module doc says
-how to count and, if wanted, convert stored rows.
+unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
+the `webauthn` module doc says how to count and, if wanted, convert stored rows.
 Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
 recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
 

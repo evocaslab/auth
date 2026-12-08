@@ -10,7 +10,8 @@
 //!   so one authenticator is not enrolled twice.
 //! - **Second factor, not login**: authentication asks for a credential of *this* user (the password
 //!   step names the user). User verification is `discouraged`, as the spec recommends when a password
-//!   came first; attestation is `none`. A passkey used here must still verify the user.
+//!   came first; attestation is `none`. A passkey used here must still verify the user, so the options
+//!   say `required` for passkeys only and `preferred` for passkeys next to security keys.
 //! - **Replay and clones**: a ceremony is single use ([`CeremonyStore::take`]), tied to its kind and
 //!   user; the signature counter must grow when it is non-zero, else the login fails
 //!   ([`Error::WebAuthn`]); the new state is saved with a compare-and-set
@@ -31,8 +32,8 @@
 //! # Stored rows
 //!
 //! New credentials are ES256, ES384 or RS256. Rows written by 0.6.0 and older sign in unchanged, except
-//! Ed25519 ones: they give [`Error::UnsupportedCredential`] and the user enrols the key again. The first
-//! byte of [`Credential::public_key`] tells the encodings apart: `0x00` old Ed25519, `0x01` to `0x03` old,
+//! Ed25519 ones and RSA keys over 8192 bits (which the `rsa` crate cannot verify): they give
+//! [`Error::UnsupportedCredential`] and the user enrols the key again. The first byte of [`Credential::public_key`] tells the encodings apart: `0x00` old Ed25519, `0x01` to `0x03` old,
 //! `0x81` to `0x83` current. Nothing needs converting; a consumer that wants one encoding calls
 //! [`upgrade_public_key`] per row, and counts rows by that byte (`PostgreSQL`:
 //! `SELECT get_byte(public_key, 0), count(*) FROM credential GROUP BY 1`; `SQLite`:
@@ -151,7 +152,8 @@ impl Credential {
 ///
 /// # Errors
 ///
-/// [`Error::UnsupportedCredential`] for an Ed25519 key, [`Error::WebAuthn`] for unreadable bytes.
+/// [`Error::UnsupportedCredential`] for an Ed25519 key or an RSA key over 8192 bits, [`Error::WebAuthn`]
+/// for unreadable bytes.
 pub fn upgrade_public_key(public_key: &[u8]) -> Result<Option<Vec<u8>>> {
     let decoded = stored::Stored::decode(public_key)?;
     if decoded.old {
@@ -354,8 +356,8 @@ pub enum PasswordlessError {
     UserHandleMismatch,
     /// The credential is a second-factor key, not a passkey: it cannot sign in without a password.
     NotAPasskey,
-    /// The stored passkey is Ed25519, which is no longer supported: the user signs in another way and
-    /// enrols it again.
+    /// The stored passkey is no longer supported (Ed25519, or RSA over 8192 bits): the user signs in
+    /// another way and enrols it again.
     UnsupportedCredential,
     /// The authenticator did not verify the user (no PIN or biometric): possession alone is refused.
     UserVerificationMissing,
@@ -905,6 +907,11 @@ impl RelyingParty {
     /// Begin the second-factor check for a user who passed the password step. Returns the JSON for
     /// `PublicKeyCredential.parseRequestOptionsFromJSON(...)`.
     ///
+    /// Unsupported rows are not asked for. `userVerification` follows the rows that are: `discouraged` for
+    /// second-factor keys only, `required` for passkeys only, and `preferred` for a mix, because
+    /// `required` would shut out a security key that cannot verify the user. A passkey must verify the
+    /// user in every case.
+    ///
     /// # Errors
     ///
     /// [`Error::WebAuthn`] if the user has no credential, [`Error::UnsupportedCredential`] if every one
@@ -923,16 +930,26 @@ impl RelyingParty {
         if stored.is_empty() {
             return Err(refused("user has no credential"));
         }
-        if stored.iter().all(is_unsupported) {
+        let usable: Vec<Credential> = stored.into_iter().filter(|c| !is_unsupported(c)).collect();
+        if usable.is_empty() {
             return Err(Error::UnsupportedCredential);
         }
-        let allow = stored.iter().map(descriptor).collect::<Result<Vec<_>>>()?;
+        // The library refuses an unverified passkey whatever is asked here, so the browser must be asked
+        // to verify; only a set of passkeys alone can demand it.
+        let verification = if usable.iter().all(|c| c.discoverable) {
+            UserVerificationPolicy::Required
+        } else if usable.iter().any(|c| c.discoverable) {
+            UserVerificationPolicy::Preferred
+        } else {
+            UserVerificationPolicy::Discouraged_DO_NOT_USE
+        };
+        let allow = usable.iter().map(descriptor).collect::<Result<Vec<_>>>()?;
         self.start_assertion(
             ceremonies,
             TAG_AUTHENTICATION,
-            UserVerificationPolicy::Discouraged_DO_NOT_USE,
+            verification,
             Some(user),
-            stored.into_iter().map(|c| c.id).collect(),
+            usable.into_iter().map(|c| c.id).collect(),
             allow,
         )
     }
@@ -1009,7 +1026,7 @@ impl RelyingParty {
     ///
     /// [`Error::WebAuthn`] for a bad signature, wrong origin, unknown or foreign credential, an expired
     /// or reused ceremony, a counter that did not grow (a cloned key) or a parallel login that won the
-    /// race; [`Error::UnsupportedCredential`] for a stored Ed25519 key; [`Error::Store`] if a store
+    /// race; [`Error::UnsupportedCredential`] for an unsupported stored key; [`Error::Store`] if a store
     /// failed. Count it as a wrong code against the lockout.
     pub fn finish_authentication<C, S>(
         &self,
@@ -1039,6 +1056,10 @@ impl RelyingParty {
             .ok_or_else(|| refused("credential does not belong to this user"))?;
         if pending.owner.as_deref() != Some(user.as_bytes().as_slice()) {
             return Err(refused("ceremony belongs to another user"));
+        }
+        // Never asked for, but a client that answers with it anyway learns why.
+        if is_unsupported(&stored) {
+            return Err(Error::UnsupportedCredential);
         }
         if !pending.allowed.contains(&stored.id) {
             return Err(refused("credential was not asked for"));
