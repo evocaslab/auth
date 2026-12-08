@@ -25,6 +25,12 @@ enum Hole {
     AccountLock,
     /// Password attempts are not counted.
     NoPasswordThrottle,
+    /// One client's five failures lock the account for everybody.
+    OneClientLock,
+    /// Passwords of the account with a factor are not counted.
+    FactorUncounted,
+    /// No code limit, but only five pending sign-ins are ever given.
+    FewPending,
     /// While locked, the right password answers differently.
     LockOracle,
     /// The second step takes any code.
@@ -49,6 +55,9 @@ struct Server {
     phc: String,
     /// Wrong passwords per client.
     failures: HashMap<String, usize>,
+    /// Password steps that passed to a second step; and a number that is never repeated.
+    issued: usize,
+    calls: usize,
     /// The newest pending token ([`Hole::OnePending`]) and a used one ([`Hole::Reusable`]).
     newest: String,
     used: String,
@@ -79,7 +88,7 @@ fn server(hole: Hole, params: Params) -> Server {
     let phc = hasher.hash(PASSWORD).expect("hash");
     // High limits where a hole needs the engine out of the way.
     let mut config = Config::default();
-    if hole == Hole::Unlimited {
+    if matches!(hole, Hole::Unlimited | Hole::FewPending) {
         config.pending_attempts = u32::MAX;
         config.account_factor_attempts = usize::MAX;
         config.client_attempts = usize::MAX;
@@ -96,6 +105,8 @@ fn server(hole: Hole, params: Params) -> Server {
         engine: Engine::new(hasher, Policy::Optional, config),
         phc,
         failures: HashMap::new(),
+        issued: 0,
+        calls: 0,
         newest: String::new(),
         used: String::new(),
     }
@@ -127,6 +138,9 @@ impl App for Server {
             {
                 return refused();
             }
+            (Hole::OneClientLock, Some(_)) if self.failures.values().any(|n| *n >= 5) => {
+                return refused();
+            }
             (Hole::LockOracle, Some(_))
                 if password == PASSWORD && self.failures.get(client) >= Some(&5) =>
             {
@@ -145,15 +159,25 @@ impl App for Server {
                 },
             },
         });
+        self.calls += 1;
+        let counted_as = if self.hole == Hole::FactorUncounted && enrolled == Some((2, true)) {
+            format!("{client}-{}", self.calls)
+        } else {
+            client.to_owned()
+        };
         let typed = Typed {
             login,
             password,
-            client,
+            client: &counted_as,
         };
         match self.engine.password_step(typed, found, now()) {
             Ok(passed) => match passed.next {
                 Next::SignedIn { .. } => signed_in(),
                 Next::SecondFactor { pending, .. } | Next::Enrol { pending } => {
+                    if self.hole == Hole::FewPending && self.issued >= 5 {
+                        return refused();
+                    }
+                    self.issued += 1;
                     self.newest = pending.to_string();
                     reply(200, "code?", Outcome::Pending(pending.to_string()))
                 }
@@ -227,6 +251,9 @@ fn every_hole_is_found() {
         (Hole::AnyCode, Rule::SecondStepProof),
         (Hole::NoPasswordThrottle, Rule::PasswordThrottle),
         (Hole::LockOracle, Rule::PasswordThrottle),
+        (Hole::OneClientLock, Rule::NoThirdPartyLock),
+        (Hole::FactorUncounted, Rule::PasswordThrottle),
+        (Hole::FewPending, Rule::CodeThrottle),
         (Hole::Dead, Rule::Setup),
     ] {
         let report = check(hole);
