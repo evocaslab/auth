@@ -10,6 +10,11 @@ security advisory), not in a public issue. Say which version or commit you used 
 `cargo deny check` (part of `just q-check`) and `just q-bulwark` scan `Cargo.lock`. No advisory is ignored:
 `deny.toml` has an empty `ignore` list, and a new one is added only with its reason and a row here.
 
+Open on 2026-12-08, not ignored: `serde_json` 1.0.154 (feature `webauthn`) has RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+RUSTSEC-2026-0659, fixed in 1.0.157. The first two need serde_json's `raw_value` feature, which axum's `json` feature
+turns on, so an app should lock 1.0.157 or later. The gate runs `cargo deny check` on the default features only and
+does not see them; `cargo deny --all-features check` does.
+
 ## Accepted static-scan findings
 
 `src/password.rs` hashes a password with SHA-1 for the Pwned Passwords range query: the API defines SHA-1, only the
