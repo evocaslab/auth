@@ -1,9 +1,12 @@
 //! Attack checks an app runs against its own sign-in routes, in its own test suite (feature `testkit`).
 //!
 //! Implement [`App`] over the app's HTTP routes (an in-process router or a test server, any client),
-//! then call [`run`] with a function that builds a fresh app. Each check gets its own app, so counters
-//! and pending sign-ins never leak between checks. The suite needs no engine from this library: an app
-//! with its own flow can run it before porting.
+//! then call [`run`] with a function that builds a fresh app: its own counters, pending sign-ins and
+//! used codes, so nothing leaks between checks (state kept in a database or a cache is reset too). The
+//! suite needs no engine from this library: an app with its own flow can run it before porting.
+//!
+//! A pass is not proof: the suite cannot see what an app stores, whether its pending tokens can be
+//! guessed, or limits looser than [`Limits`].
 //!
 //! ```no_run
 //! # fn fresh() -> MyApp { unimplemented!() }
@@ -19,10 +22,22 @@
 
 use std::time::{Duration, Instant};
 
-/// Client addresses the suite sends (documentation ranges); the app must treat each as its own client,
-/// for example through the header its trusted proxy sets.
-const USER: &str = "203.0.113.7";
-const ATTACKER: &str = "198.51.100.9";
+/// Client addresses from the documentation ranges, a new one on every call. The app must treat each as
+/// its own client, for example through the header its trusted proxy sets.
+#[derive(Default)]
+struct Clients(usize);
+
+impl Clients {
+    fn next(&mut self) -> String {
+        const NETS: [&str; 3] = ["198.51.100", "203.0.113", "192.0.2"];
+        let n = self.0;
+        self.0 += 1;
+        format!("{}.{}", NETS[n / 254 % NETS.len()], n % 254 + 1)
+    }
+}
+
+/// Wrong codes sent to one pending sign-in before the suite starts another.
+const CODES_PER_PENDING: usize = 4;
 
 /// A password no account has.
 const WRONG: &str = "not the password, at all";
@@ -48,7 +63,8 @@ pub struct Accounts {
 /// Which second-step code to send; the app builds it for [`Accounts::with_factor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
-    /// A code that is valid now.
+    /// A code that is valid now and not used yet, on every send (the next TOTP step, another recovery
+    /// code): otherwise replay protection hides a pending sign-in that can be used twice.
     Right,
     /// A well-formed code that is not.
     Wrong,
@@ -108,9 +124,11 @@ pub trait App {
 /// How strict the suite is.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Wrong passwords a third party sends before the user signs in.
+    /// Wrong passwords of one burst: after this many from one client, that client must be locked;
+    /// after this many from other clients, the user must still get in.
     pub lock_probes: usize,
-    /// Wrong second-step codes after which the right one must be refused.
+    /// Wrong second-step codes, over several pending sign-ins and clients, after which the right one
+    /// must be refused.
     pub code_attempts: usize,
     /// Timed requests per case (the median is compared); `0` skips the timing check.
     pub timing_samples: usize,
@@ -142,6 +160,10 @@ impl Default for Limits {
 pub enum Rule {
     /// The accounts and the adapter work at all; the other checks mean nothing without it.
     Setup,
+    /// Password guessing is limited, and a locked client learns nothing from the right password.
+    PasswordThrottle,
+    /// A wrong code or a made-up pending sign-in never signs in.
+    SecondStepProof,
     /// Unknown, wrong, over-long and locked answer the same.
     SameAnswer,
     /// ... and take about as long.
@@ -218,24 +240,27 @@ impl Report {
 /// Run every check, each against an app built by `fresh`.
 pub fn run<A: App>(mut fresh: impl FnMut() -> A, limits: &Limits) -> Report {
     let mut report = Report::default();
-    setup(&mut fresh(), &mut report);
+    let mut clients = Clients::default();
+    setup(&mut fresh(), &mut clients, &mut report);
     if !report.passed() {
         return report;
     }
-    same_answer(&mut fresh, limits, &mut report);
-    same_cost(&mut fresh, limits, &mut report);
-    no_third_party_lock(&mut fresh(), limits, &mut report);
-    pending_survives(&mut fresh(), &mut report);
-    no_enrol_while_pending(&mut fresh(), &mut report);
-    single_use(&mut fresh(), &mut report);
-    code_throttle(&mut fresh(), limits, &mut report);
+    same_answer(&mut fresh, &mut clients, limits, &mut report);
+    same_cost(&mut fresh, &mut clients, limits, &mut report);
+    password_throttle(&mut fresh(), &mut clients, limits, &mut report);
+    no_third_party_lock(&mut fresh(), &mut clients, limits, &mut report);
+    pending_survives(&mut fresh(), &mut clients, limits, &mut report);
+    second_step_proof(&mut fresh(), &mut clients, &mut report);
+    no_enrol_while_pending(&mut fresh(), &mut clients, &mut report);
+    single_use(&mut fresh(), &mut clients, &mut report);
+    code_throttle(&mut fresh(), &mut clients, limits, &mut report);
     report
 }
 
 /// The right password of the account with a factor, giving its pending sign-in.
-fn pending<A: App>(app: &mut A, rule: Rule, report: &mut Report) -> Option<String> {
+fn pending<A: App>(app: &mut A, client: &str, rule: Rule, report: &mut Report) -> Option<String> {
     let user = app.accounts().with_factor;
-    let reply = app.sign_in(&user.login, &user.password, USER);
+    let reply = app.sign_in(&user.login, &user.password, client);
     if let Outcome::Pending(token) = reply.outcome {
         return Some(token);
     }
@@ -251,16 +276,17 @@ fn pending<A: App>(app: &mut A, rule: Rule, report: &mut Report) -> Option<Strin
 }
 
 /// Without this, an adapter that refuses everything would pass every other check.
-fn setup<A: App>(app: &mut A, report: &mut Report) {
+fn setup<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
+    let me = clients.next();
     let plain = app.accounts().plain;
-    let reply = app.sign_in(&plain.login, &plain.password, USER);
+    let reply = app.sign_in(&plain.login, &plain.password, &me);
     report.require(
         reply.outcome == Outcome::SignedIn,
         Rule::Setup,
         format!("the plain account cannot sign in (status {})", reply.status),
     );
-    if let Some(token) = pending(app, Rule::Setup, report) {
-        let reply = app.second_step(&token, Code::Right, USER);
+    if let Some(token) = pending(app, &me, Rule::Setup, report) {
+        let reply = app.second_step(&token, Code::Right, &me);
         report.require(
             reply.outcome == Outcome::SignedIn,
             Rule::Setup,
@@ -282,11 +308,32 @@ fn wrong_cases(accounts: &Accounts) -> [(&'static str, String, String); 4] {
     ]
 }
 
-fn same_answer<A: App>(fresh: &mut impl FnMut() -> A, limits: &Limits, report: &mut Report) {
+/// `times` wrong passwords for `login`, from one client or each from its own; the last answer.
+fn burst<A: App>(
+    app: &mut A,
+    login: &str,
+    times: usize,
+    one: Option<&str>,
+    clients: &mut Clients,
+) -> Option<Reply> {
+    let mut last = None;
+    for _ in 0..times {
+        let client = one.map_or_else(|| clients.next(), str::to_owned);
+        last = Some(app.sign_in(login, WRONG, &client));
+    }
+    last
+}
+
+fn same_answer<A: App>(
+    fresh: &mut impl FnMut() -> A,
+    clients: &mut Clients,
+    limits: &Limits,
+    report: &mut Report,
+) {
     let mut first: Option<Reply> = None;
     let accounts = fresh().accounts();
     for (name, login, password) in wrong_cases(&accounts) {
-        let reply = fresh().sign_in(&login, &password, ATTACKER);
+        let reply = fresh().sign_in(&login, &password, &clients.next());
         report.require(
             reply.outcome == Outcome::Refused,
             Rule::SameAnswer,
@@ -299,81 +346,160 @@ fn same_answer<A: App>(fresh: &mut impl FnMut() -> A, limits: &Limits, report: &
             format!("{name} answers {reply:?}, a wrong password answers {expected:?}"),
         );
     }
-    // After many failures, a known and an unknown login must still look alike.
-    let mut last = Vec::new();
-    for (name, login, _) in wrong_cases(&accounts).into_iter().take(2) {
-        let mut app = fresh();
-        let mut reply = app.sign_in(&login, WRONG, ATTACKER);
-        for _ in 1..limits.lock_probes {
-            reply = app.sign_in(&login, WRONG, ATTACKER);
-        }
-        last.push((name, reply));
-    }
-    if let [(_, known), (_, unknown)] = last.as_slice() {
+    // After many failures, from one client or from many, known and unknown must still look alike.
+    let [(_, known, _), (_, unknown, _), ..] = wrong_cases(&accounts);
+    for spread in [false, true] {
+        let [on_known, on_unknown] = [&known, &unknown].map(|login| {
+            let one = (!spread).then(|| clients.next());
+            burst(
+                &mut fresh(),
+                login,
+                limits.lock_probes,
+                one.as_deref(),
+                clients,
+            )
+        });
         report.require(
-            known == unknown,
+            on_known == on_unknown,
             Rule::SameAnswer,
-            format!("after repeated failures a known login answers {known:?}, an unknown one {unknown:?}"),
+            format!("after repeated failures a known login answers {on_known:?}, an unknown one {on_unknown:?}"),
         );
     }
 }
 
-fn same_cost<A: App>(fresh: &mut impl FnMut() -> A, limits: &Limits, report: &mut Report) {
+fn median(mut samples: Vec<Duration>) -> Duration {
+    samples.sort_unstable();
+    samples[samples.len() / 2]
+}
+
+fn require_alike(
+    report: &mut Report,
+    limits: &Limits,
+    (base_name, base): (&str, Duration),
+    (name, other): (&str, Duration),
+) {
+    let (low, high) = (base.min(other), base.max(other));
+    report.require(
+        high.saturating_sub(low) <= limits.timing_floor || high <= low * limits.timing_factor,
+        Rule::SameCost,
+        format!("{name} takes {other:?}, {base_name} takes {base:?}"),
+    );
+}
+
+fn timed<A: App>(app: &mut A, login: &str, password: &str, client: &str) -> Duration {
+    let start = Instant::now();
+    let _reply = app.sign_in(login, password, client);
+    start.elapsed()
+}
+
+fn same_cost<A: App>(
+    fresh: &mut impl FnMut() -> A,
+    clients: &mut Clients,
+    limits: &Limits,
+    report: &mut Report,
+) {
     if limits.timing_samples == 0 {
         return;
     }
-    let mut app = fresh();
-    let cases = wrong_cases(&app.accounts());
+    let cases = wrong_cases(&fresh().accounts());
     let mut times: [Vec<Duration>; 4] = Default::default();
-    // Interleaved, so a busy moment hits every case; a new app per round keeps counters out of it.
-    for _ in 0..limits.timing_samples {
-        app = fresh();
-        for ((_, login, password), samples) in cases.iter().zip(&mut times) {
-            let start = Instant::now();
-            let _reply = app.sign_in(login, password, ATTACKER);
-            samples.push(start.elapsed());
+    // Interleaved and rotated, so a busy moment or a cold start hits every case; a new app per round
+    // and a new client per request keep counters out of it.
+    for round in 0..limits.timing_samples {
+        let mut app = fresh();
+        for turn in 0..cases.len() {
+            let i = (round + turn) % cases.len();
+            let (_, login, password) = &cases[i];
+            times[i].push(timed(&mut app, login, password, &clients.next()));
         }
     }
-    let medians = times.map(|mut samples| {
-        samples.sort_unstable();
-        samples[samples.len() / 2]
-    });
-    let base = medians[0];
-    for ((name, ..), median) in cases.iter().zip(medians).skip(1) {
-        let (low, high) = (base.min(median), base.max(median));
-        report.require(
-            high.saturating_sub(low) <= limits.timing_floor || high <= low * limits.timing_factor,
-            Rule::SameCost,
-            format!("{name} takes {median:?}, a wrong password takes {base:?}"),
-        );
+    let medians = times.map(median);
+    for ((name, ..), other) in cases.iter().zip(medians).skip(1) {
+        require_alike(report, limits, (cases[0].0, medians[0]), (name, other));
     }
+    // Locked: a real account must not be cheaper (or dearer) than a login nobody has.
+    let mut app = fresh();
+    let locked = [&cases[0].1, &cases[1].1].map(|login| {
+        let client = clients.next();
+        let _last = burst(&mut app, login, limits.lock_probes, Some(&client), clients);
+        (login, client)
+    });
+    let mut times: [Vec<Duration>; 2] = Default::default();
+    for round in 0..limits.timing_samples {
+        for turn in 0..locked.len() {
+            let i = (round + turn) % locked.len();
+            let (login, client) = &locked[i];
+            times[i].push(timed(&mut app, login, WRONG, client));
+        }
+    }
+    let [known, unknown] = times.map(median);
+    require_alike(
+        report,
+        limits,
+        ("a locked known login", known),
+        ("a locked unknown login", unknown),
+    );
 }
 
-fn no_third_party_lock<A: App>(app: &mut A, limits: &Limits, report: &mut Report) {
+fn password_throttle<A: App>(
+    app: &mut A,
+    clients: &mut Clients,
+    limits: &Limits,
+    report: &mut Report,
+) {
     let user = app.accounts().plain;
-    for _ in 0..limits.lock_probes {
-        let _reply = app.sign_in(&user.login, WRONG, ATTACKER);
-    }
-    let reply = app.sign_in(&user.login, &user.password, USER);
+    let them = clients.next();
+    let wrong = burst(app, &user.login, limits.lock_probes, Some(&them), clients);
+    let right = app.sign_in(&user.login, &user.password, &them);
+    report.require(
+        right.outcome == Outcome::Refused,
+        Rule::PasswordThrottle,
+        format!(
+            "after {} wrong passwords the same client still signs in",
+            limits.lock_probes
+        ),
+    );
+    report.require(
+        right.outcome != Outcome::Refused || wrong.as_ref() == Some(&right),
+        Rule::PasswordThrottle,
+        format!("while locked the right password answers {right:?}, a wrong one {wrong:?}"),
+    );
+}
+
+fn no_third_party_lock<A: App>(
+    app: &mut A,
+    clients: &mut Clients,
+    limits: &Limits,
+    report: &mut Report,
+) {
+    let user = app.accounts().plain;
+    let _last = burst(app, &user.login, limits.lock_probes, None, clients);
+    let reply = app.sign_in(&user.login, &user.password, &clients.next());
     report.require(
         reply.outcome == Outcome::SignedIn,
         Rule::NoThirdPartyLock,
         format!(
-            "after {} wrong passwords from another client the user gets status {}",
+            "after {} wrong passwords from other clients the user gets status {}",
             limits.lock_probes, reply.status
         ),
     );
 }
 
-fn pending_survives<A: App>(app: &mut A, report: &mut Report) {
-    let Some(token) = pending(app, Rule::PendingSurvives, report) else {
+fn pending_survives<A: App>(
+    app: &mut A,
+    clients: &mut Clients,
+    limits: &Limits,
+    report: &mut Report,
+) {
+    let me = clients.next();
+    let Some(token) = pending(app, &me, Rule::PendingSurvives, report) else {
         return;
     };
     let user = app.accounts().with_factor;
-    let _wrong = app.sign_in(&user.login, WRONG, ATTACKER);
+    let _last = burst(app, &user.login, limits.lock_probes, None, clients);
     // Someone who stole the password starts their own sign-in.
-    let _theirs = app.sign_in(&user.login, &user.password, ATTACKER);
-    let reply = app.second_step(&token, Code::Right, USER);
+    let _theirs = app.sign_in(&user.login, &user.password, &clients.next());
+    let reply = app.second_step(&token, Code::Right, &me);
     report.require(
         reply.outcome == Outcome::SignedIn,
         Rule::PendingSurvives,
@@ -384,11 +510,34 @@ fn pending_survives<A: App>(app: &mut A, report: &mut Report) {
     );
 }
 
-fn no_enrol_while_pending<A: App>(app: &mut A, report: &mut Report) {
-    let Some(token) = pending(app, Rule::NoEnrolWhilePending, report) else {
+fn second_step_proof<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
+    let me = clients.next();
+    let Some(token) = pending(app, &me, Rule::SecondStepProof, report) else {
         return;
     };
-    let reply = app.enrol_factor(&token, ATTACKER);
+    let wrong = app.second_step(&token, Code::Wrong, &me);
+    report.require(
+        wrong.outcome == Outcome::Refused,
+        Rule::SecondStepProof,
+        "a wrong code was accepted",
+    );
+    let made_up = app.second_step("no-such-pending-sign-in", Code::Right, &clients.next());
+    report.require(
+        made_up.outcome == Outcome::Refused,
+        Rule::SecondStepProof,
+        "a made-up pending sign-in was accepted",
+    );
+}
+
+// Each attack below uses the client that got the pending sign-in: an app that binds the two would
+// otherwise refuse for the address alone.
+
+fn no_enrol_while_pending<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
+    let them = clients.next();
+    let Some(token) = pending(app, &them, Rule::NoEnrolWhilePending, report) else {
+        return;
+    };
+    let reply = app.enrol_factor(&token, &them);
     report.require(
         reply.outcome == Outcome::Refused,
         Rule::NoEnrolWhilePending,
@@ -399,12 +548,18 @@ fn no_enrol_while_pending<A: App>(app: &mut A, report: &mut Report) {
     );
 }
 
-fn single_use<A: App>(app: &mut A, report: &mut Report) {
-    let Some(token) = pending(app, Rule::SingleUse, report) else {
+fn single_use<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
+    let me = clients.next();
+    let Some(token) = pending(app, &me, Rule::SingleUse, report) else {
         return;
     };
-    let _first = app.second_step(&token, Code::Right, USER);
-    let again = app.second_step(&token, Code::Right, ATTACKER);
+    let first = app.second_step(&token, Code::Right, &me);
+    report.require(
+        first.outcome == Outcome::SignedIn,
+        Rule::SingleUse,
+        "a right code did not sign in, so a second use cannot be tried",
+    );
+    let again = app.second_step(&token, Code::Right, &me);
     report.require(
         again.outcome == Outcome::Refused,
         Rule::SingleUse,
@@ -412,20 +567,39 @@ fn single_use<A: App>(app: &mut A, report: &mut Report) {
     );
 }
 
-fn code_throttle<A: App>(app: &mut A, limits: &Limits, report: &mut Report) {
-    let Some(token) = pending(app, Rule::CodeThrottle, report) else {
-        return;
-    };
-    for _ in 0..limits.code_attempts {
-        let _reply = app.second_step(&token, Code::Wrong, ATTACKER);
+/// Guesses spread over pending sign-ins and clients: a limit on either one alone is reset at will.
+fn code_throttle<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, report: &mut Report) {
+    let user = app.accounts().with_factor;
+    let mut current: Option<(String, String)> = None;
+    let mut accepted = false;
+    for guess in 0..limits.code_attempts {
+        if guess % CODES_PER_PENDING == 0 {
+            let client = clients.next();
+            // A refusal here is a limit too.
+            current = match app.sign_in(&user.login, &user.password, &client).outcome {
+                Outcome::Pending(token) => Some((token, client)),
+                _ => None,
+            };
+        }
+        if let Some((token, client)) = &current {
+            accepted |= app.second_step(token, Code::Wrong, client).outcome != Outcome::Refused;
+        }
     }
-    let reply = app.second_step(&token, Code::Right, ATTACKER);
     report.require(
-        reply.outcome == Outcome::Refused,
-        Rule::CodeThrottle,
-        format!(
-            "the right code still works after {} wrong ones",
-            limits.code_attempts
-        ),
+        !accepted,
+        Rule::SecondStepProof,
+        "a wrong code was accepted",
     );
+    let client = clients.next();
+    if let Outcome::Pending(token) = app.sign_in(&user.login, &user.password, &client).outcome {
+        let reply = app.second_step(&token, Code::Right, &client);
+        report.require(
+            reply.outcome == Outcome::Refused,
+            Rule::CodeThrottle,
+            format!(
+                "after {} wrong codes a new pending sign-in still takes the right one",
+                limits.code_attempts
+            ),
+        );
+    }
 }
