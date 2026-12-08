@@ -1,0 +1,223 @@
+//! The attack suite against a small app on the engine (passes), then the same app with one hole at a
+//! time (each is found). Without the second half the suite could pass everything.
+
+use std::time::Duration;
+
+use auth::password::{Hasher, Params};
+use auth::second_factor::{Account, Enrolled, Factor, Policy};
+use auth::sign_in::{
+    Config, Engine, Found, Next, Refused, SessionState, Typed, may_change_factors,
+};
+use auth::testkit::{Accounts, App, Code, Credentials, Limits, Outcome, Reply, Rule, run};
+use time::OffsetDateTime;
+
+const PASSWORD: &str = "correct horse battery";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hole {
+    None,
+    /// A different message for a login nobody has.
+    TellsUnknown,
+    /// No dummy hash for an unknown login.
+    SkipsHash,
+    /// Five failures lock the account for everybody.
+    AccountLock,
+    /// One pending sign-in per account: a new password step replaces it.
+    OnePending,
+    /// A pending sign-in may enrol a new factor.
+    EnrolsWhilePending,
+    /// A used pending sign-in stays usable.
+    Reusable,
+    /// Second steps are not counted.
+    Unlimited,
+    /// Everything is refused: a broken adapter must not pass.
+    Dead,
+}
+
+struct Server {
+    hole: Hole,
+    engine: Engine<u64>,
+    phc: String,
+    failures: usize,
+    /// The newest pending token ([`Hole::OnePending`]) and a used one ([`Hole::Reusable`]).
+    newest: String,
+    used: String,
+}
+
+fn now() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("ts")
+}
+
+fn reply(status: u16, body: &str, outcome: Outcome) -> Reply {
+    Reply {
+        status,
+        body: body.to_owned(),
+        outcome,
+    }
+}
+
+fn refused() -> Reply {
+    reply(401, "wrong login or password", Outcome::Refused)
+}
+
+fn signed_in() -> Reply {
+    reply(200, "welcome", Outcome::SignedIn)
+}
+
+fn server(hole: Hole, params: Params) -> Server {
+    let hasher = Hasher::new(params).expect("params");
+    let phc = hasher.hash(PASSWORD).expect("hash");
+    // High limits where a hole needs the engine out of the way.
+    let mut config = Config::default();
+    if hole == Hole::Unlimited {
+        config.pending_attempts = u32::MAX;
+        config.account_factor_attempts = usize::MAX;
+        config.client_attempts = usize::MAX;
+    }
+    Server {
+        hole,
+        engine: Engine::new(hasher, Policy::Optional, config),
+        phc,
+        failures: 0,
+        newest: String::new(),
+        used: String::new(),
+    }
+}
+
+impl App for Server {
+    fn accounts(&self) -> Accounts {
+        let login = |login: &str| Credentials {
+            login: login.to_owned(),
+            password: PASSWORD.to_owned(),
+        };
+        Accounts {
+            plain: login("pat@example.com"),
+            with_factor: login("ann@example.com"),
+        }
+    }
+
+    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+        let enrolled = match login {
+            "pat@example.com" => Some((1, false)),
+            "ann@example.com" => Some((2, true)),
+            _ => None,
+        };
+        match (self.hole, enrolled) {
+            (Hole::TellsUnknown, None) => return reply(401, "no such account", Outcome::Refused),
+            (Hole::Dead, _) | (Hole::SkipsHash, None) => return refused(),
+            (Hole::AccountLock, Some(_)) if self.failures >= 5 => return refused(),
+            _ => {}
+        }
+        let found = enrolled.map(|(id, totp)| Found {
+            id,
+            password_hash: Some(&self.phc),
+            account: Account {
+                created_at: now(),
+                enrolled: Enrolled {
+                    totp,
+                    ..Enrolled::default()
+                },
+            },
+        });
+        let typed = Typed {
+            login,
+            password,
+            client,
+        };
+        match self.engine.password_step(typed, found, now()) {
+            Ok(passed) => match passed.next {
+                Next::SignedIn { .. } => signed_in(),
+                Next::SecondFactor { pending, .. } | Next::Enrol { pending } => {
+                    self.newest = pending.to_string();
+                    reply(200, "code?", Outcome::Pending(pending.to_string()))
+                }
+            },
+            Err(Refused::Throttled { .. }) => reply(429, "slow down", Outcome::Refused),
+            Err(_) => {
+                self.failures += 1;
+                refused()
+            }
+        }
+    }
+
+    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+        if self.hole == Hole::OnePending && pending != self.newest {
+            return refused();
+        }
+        if self.hole == Hole::Reusable && pending == self.used {
+            return signed_in();
+        }
+        let Ok(attempt) = self.engine.begin(pending, client, now()) else {
+            return refused();
+        };
+        if code == Code::Wrong || self.engine.finish(attempt, Factor::Totp, now()).is_err() {
+            return refused();
+        }
+        pending.clone_into(&mut self.used);
+        signed_in()
+    }
+
+    fn enrol_factor(&mut self, pending: &str, _client: &str) -> Reply {
+        let has_totp = Enrolled {
+            totp: true,
+            ..Enrolled::default()
+        };
+        let known = self.engine.pending_account(pending, now()).is_some();
+        if known
+            && (self.hole == Hole::EnrolsWhilePending
+                || may_change_factors(SessionState::Pending, &has_totp))
+        {
+            return signed_in();
+        }
+        refused()
+    }
+}
+
+/// Cheap hashes and no timing check: the timing has its own test.
+fn check(hole: Hole) -> auth::testkit::Report {
+    let limits = Limits {
+        timing_samples: 0,
+        ..Limits::default()
+    };
+    run(|| server(hole, Params::cheap()), &limits)
+}
+
+#[test]
+fn an_app_on_the_engine_passes() {
+    check(Hole::None).assert_passed();
+}
+
+#[test]
+fn every_hole_is_found() {
+    for (hole, rule) in [
+        (Hole::TellsUnknown, Rule::SameAnswer),
+        (Hole::AccountLock, Rule::NoThirdPartyLock),
+        (Hole::OnePending, Rule::PendingSurvives),
+        (Hole::EnrolsWhilePending, Rule::NoEnrolWhilePending),
+        (Hole::Reusable, Rule::SingleUse),
+        (Hole::Unlimited, Rule::CodeThrottle),
+        (Hole::Dead, Rule::Setup),
+    ] {
+        let report = check(hole);
+        assert!(report.broke(rule), "{rule:?} not found: {report:?}");
+    }
+}
+
+#[test]
+fn a_missing_dummy_hash_shows_in_the_timing() {
+    // A hash slow enough to stand out from scheduler noise (a debug build), and few other probes:
+    // every request of this app pays it.
+    let params = Params {
+        iterations: 2,
+        memory_kib: 1024,
+        ..Params::cheap()
+    };
+    let limits = Limits {
+        lock_probes: 6,
+        timing_samples: 5,
+        timing_floor: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let report = run(|| server(Hole::SkipsHash, params), &limits);
+    assert!(report.broke(Rule::SameCost), "{report:?}");
+}

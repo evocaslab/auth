@@ -26,6 +26,9 @@ webauthn = ["dep:webauthn-rs-core", "dep:p256", "dep:p384", "dep:url", "dep:serd
 # axum 0.8 glue for a cookie session (`axum`: `SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers);
 # pulls in `axum` and `axum-extra` (cookie only). The crate stays axum-free by default.
 axum = ["dep:axum", "dep:axum-extra"]
+# Attack checks an app runs against its own sign-in routes (`testkit`); no dependencies. Enable it in
+# `[dev-dependencies]` only.
+testkit = []
 
 [dependencies]
 argon2 = "0.6.0"
@@ -76,6 +79,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 [[test]]
 name = "axum"
 required-features = ["axum"]
+
+[[test]]
+name = "testkit"
+required-features = ["testkit"]
 
 [[example]]
 name = "second_factor"

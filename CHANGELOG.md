@@ -6,6 +6,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added
+
+- Feature `testkit`: `testkit::run` attacks an app's own sign-in routes through the `testkit::App` adapter and
+  reports each broken rule. The app does not need `sign_in::Engine`.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added
