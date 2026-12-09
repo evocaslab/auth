@@ -38,6 +38,7 @@ lines first), then run the app's tests.
 | Which factor to ask for | `second_factor` | `decide(policy, &account, now)` returns `Challenge`, `EnrolSoon`, `EnrolNow` or `Proceed`; `may_remove` before removing a factor |
 | Recovery codes | `recovery` | `Codes::generate` (show once), `digest_under` to store, `matches` to check |
 | Session cookie, one-time link | `token` | `Token::generate`, store `digest()` only, `digest_of_received` on client input |
+| Session expiry and cleanup (0.8) | `session` | `Policy::new(idle_timeout, lifetime)`, `check(&times, now)` on each request, `cutoffs(now)` to delete expired rows |
 | Rate limit and lockout | `throttle` | `Throttle::check` (answer 429 with `Retry-After`), `LockoutPolicy`, `PendingStore` for the code step |
 | Encrypt a seed at rest | `secret` | `Key::from_file`, `encrypt` / `decrypt` with a label and the row id as AAD; `totp::Secret::seal` / `open` |
 | Re-check before a sensitive action | `step_up` | `StepUp::check` with a password, a TOTP code or a fresh passkey assertion |

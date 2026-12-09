@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-08.
+Reviewed against the code on 2026-12-09.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -80,6 +80,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
+| `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
@@ -126,6 +127,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - A provider sign-in is keyed by (`iss`, `sub`) and never links by e-mail; a provider's MFA counts only from an issuer
   the app trusts, with `amr`/`acr` and a fresh `auth_time`; otherwise the second factor is decided as after a password
   (`src/federation.rs` tests, `tests/practices.rs`).
+- A session ends at its idle timeout or its absolute lifetime, whichever comes first; activity never extends the
+  lifetime, and the cleanup bounds select exactly the expired sessions (`src/session.rs` tests, `tests/practices.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -140,7 +143,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
-| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `axum` | token, session, e-mail link, known device, mail |
+| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `axum` | token, session, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
 <!-- context-map:end -->
 
@@ -152,7 +155,8 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | Word | Inside `auth` | In the calling app |
 | --- | --- | --- |
 | token | 256-bit opaque value (`token::Token`) of 64 lower-case hex characters; only its digest is stored | the session cookie, a one-time link or a pending login: the app decides which and how long it lives |
-| session | not a type: the library never keeps one | the app's signed-in state, its store and expiry |
+| session | not a type: the library never keeps one; `session` only judges the two times of one (`session::Times`) | the app's signed-in state, its store, its limits and the cleanup job |
+| idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
