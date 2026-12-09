@@ -29,6 +29,11 @@ if [[ -f scripts/quality/gate-extra.sh ]]; then
   source scripts/quality/gate-extra.sh
 fi
 
+# prek takes a lock on its cache for a whole run, so with the shared default cache this gate queued behind every other
+# repo's gate on the machine (minutes, outside any measured step: HQ B-261209-auth-landing-p90-under-budget). This
+# repo's hook environments live in their own cache, shared by its worktrees; PREK_HOME in the environment wins.
+export PREK_HOME="${PREK_HOME:-${XDG_CACHE_HOME:-${HOME}/.cache}/prek-evocaslab-auth}"
+
 stage_names=()
 stage_secs=()
 stage_states=()
