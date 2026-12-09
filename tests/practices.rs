@@ -1003,6 +1003,56 @@ mod new_device_alert {
     }
 }
 
+// --- session expiry ------------------------------------------------------------------------------
+
+mod session_expiry {
+    //! Practice: a session ends after a pause and, however active, after an absolute lifetime; the
+    //! cleanup bounds agree with the check (OWASP Session Management, "Session Expiration").
+    use super::t0;
+    use auth::session::{Expiry, Policy, Status, Times};
+    use time::Duration;
+
+    fn policy() -> Policy {
+        Policy::new(Duration::hours(1), Duration::hours(24))
+    }
+
+    #[test]
+    fn an_idle_session_ends() {
+        let session = Times {
+            created_at: t0(),
+            last_seen: t0(),
+        };
+        assert_eq!(
+            policy().check(&session, t0() + Duration::hours(1)),
+            Status::Expired(Expiry::Idle)
+        );
+    }
+
+    #[test]
+    fn activity_does_not_extend_a_session_past_its_lifetime() {
+        let mut session = Times {
+            created_at: t0(),
+            last_seen: t0(),
+        };
+        let mut now = t0();
+        while let Status::Live { .. } = policy().check(&session, now) {
+            session.last_seen = now;
+            now += Duration::minutes(30);
+        }
+        assert_eq!(now, t0() + Duration::hours(24));
+        assert_eq!(
+            policy().check(&session, now),
+            Status::Expired(Expiry::Lifetime)
+        );
+        assert!(
+            policy()
+                .cutoffs(now)
+                .created_at
+                .is_some_and(|bound| session.created_at <= bound)
+        );
+    }
+}
+
 // --- second factor policy ----------------------------------------------------------------------
 // The ceremony practices of the `webauthn` module (single use, counter must grow, origin, user binding) are
 // asserted against a software authenticator in `tests/webauthn.rs`.
