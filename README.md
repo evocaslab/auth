@@ -21,7 +21,7 @@ A git dependency pinned to a tag, never a branch (`Cargo.lock` records the commi
 ```toml
 [dependencies]
 # The package is `evocaslab-auth`; the key `auth` keeps `use auth::...`.
-auth = { git = "https://github.com/evocaslab/auth", tag = "v0.7.0", package = "evocaslab-auth" }
+auth = { git = "https://github.com/evocaslab/auth", tag = "v0.8.0", package = "evocaslab-auth" }
 ```
 
 ## Use
@@ -43,6 +43,7 @@ is asserted by a test in `tests/practices.rs`. What it is for, step by step: [do
 | `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`) |
 | `readiness` | `check` -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`. In memory, one server process |
+| `session` | when a signed-in session ends: `Policy::new(idle_timeout, lifetime)` (no default), `check(&Times { created_at, last_seen }, now)` -> `Status::{Live { expires_at }, Expired(Expiry::{Idle, Lifetime})}`, `cutoffs(now)` -> bounds to delete expired rows. Stores nothing |
 | `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
 | `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |

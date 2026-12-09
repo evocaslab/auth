@@ -6,8 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 
+- `session`: `Policy` (idle timeout and absolute lifetime, no default), `Policy::check` -> `Status` over the app's
+  `Times { created_at, last_seen }`, and `Policy::cutoffs` for deleting expired rows. Pure; practice tests in
+  `tests/practices.rs`.
 - Feature `testkit`: `testkit::run` attacks an app's own sign-in routes through the `testkit::App` adapter and
   reports each broken rule. The app does not need `sign_in::Engine`.
 
