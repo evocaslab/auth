@@ -1,7 +1,12 @@
 # cargo-deny: advisories, licenses, bans and sources (HQ practices/supply-chain-security.md).
 [advisories]
 version = 2
-ignore = []
+# Both come in only with the optional `oidc` feature (`openidconnect` 4) and have no fix to upgrade to; each is
+# revisited when `openidconnect` moves (docs/decisions/0004-oidc-openidconnect.md).
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "Marvin timing attack on RSA private-key operations; `rsa` 0.9 (via openidconnect) only verifies RS256 signatures with the provider's public key here, no private key is held or used, and 0.9 has no patch" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no vulnerability; openidconnect's public API takes chrono times, our use is two timestamp conversions" },
+]
 
 [licenses]
 version = 2
