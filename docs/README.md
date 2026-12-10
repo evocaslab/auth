@@ -9,7 +9,7 @@
 | [incidents/](incidents/README.md) | post-incident notes |
 | [changelog/](changelog/README.md) | what landed, one file per landed branch |
 | [decisions/](decisions/README.md) | decisions and their reasons |
-| [design/](design/login-methods.md) | design notes before a decision: [login methods](design/login-methods.md) (guest sessions, e-mail links, OIDC, next improvements), [e-mail sending](design/email-sending.md) (providers, domain records, the mail crate and `auth::mail`) |
+| [design/](design/login-methods.md) | design notes before a decision: [login methods](design/login-methods.md) (guest sessions, e-mail links, OIDC, next improvements), [e-mail sending](design/email-sending.md) (providers, domain records, the mail crate and `auth::mail`), [roles, session scope and QR sign-in](design/session-scope-qr-and-roles.md) (what a shared role evaluator owns, policy caps and raising, cross-device passkeys against an own QR flow) |
 | Maintainer questions | GitHub issues with the label `maintainer-question` (`just docs-questions`) |
 | Manual actions | GitHub issues with the label `manual-action` (`just docs-actions`) |
 
