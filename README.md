@@ -21,7 +21,7 @@ A git dependency pinned to a tag, never a branch (`Cargo.lock` records the commi
 ```toml
 [dependencies]
 # The package is `evocaslab-auth`; the key `auth` keeps `use auth::...`.
-auth = { git = "https://github.com/evocaslab/auth", tag = "v0.8.1", package = "evocaslab-auth" }
+auth = { git = "https://github.com/evocaslab/auth", tag = "v0.9.0", package = "evocaslab-auth" }
 ```
 
 ## Use
