@@ -1,6 +1,6 @@
 # feat/session-expiry
 
-Slice 1 of redacted `B-261209-redacted-users-auth`.
+Slice 1 of session expiry for a consumer app's users.
 
 ## What changed
 
@@ -10,4 +10,4 @@ Slice 1 of redacted `B-261209-redacted-users-auth`.
 
 ## Not in this slice
 
-Tag and release; adoption in redacted.
+Tag and release; adoption in the consumer app.
