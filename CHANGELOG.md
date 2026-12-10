@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added
+
+- `session_cap`: a session that holds less than its user. `Cap` over permission `Class`es (`Read`, `SensitiveRead`,
+  `Write`, `Manage`); access is the user's rights intersected with the cap (`permits`, `limit`), administrators
+  included; `narrow` never widens; `to_column` / `from_column` give a versioned column text that refuses unknown
+  values. New variant `Error::Cap` (the enum is non-exhaustive).
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
