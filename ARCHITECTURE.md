@@ -80,6 +80,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `alert`; pure |
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
+| `src/sealed.rs` | files at rest: `seal` / `open` under a data key per item, wrapped by `Key`; `Context` of ids; pure, the app stores `Sealed` |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
@@ -97,6 +98,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
+| `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
 | `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
 | `tests/properties.rs` | parsers of client text never panic and round-trip |
@@ -132,6 +134,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   (`src/federation.rs` tests, `tests/practices.rs`).
 - A session ends at its idle timeout or its absolute lifetime, whichever comes first; activity never extends the
   lifetime, and the cleanup bounds select exactly the expired sessions (`src/session.rs` tests, `tests/practices.rs`).
+- A sealed file opens only under the master key, label and context ids that sealed it; every item has its own data
+  key, and the stored layout does not change (`tests/sealed.rs`, `tests/practices.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -144,7 +148,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 <!-- context-map:start -->
 | Context | Owns (`src/`) | Glossary terms |
 | --- | --- | --- |
-| identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
+| identity | `password`, `email`, `secret`, `sealed`, `random`, `hmac`, `error` | user, password, secret, sealed item |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `axum` | token, session, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
@@ -160,6 +164,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | token | 256-bit opaque value (`token::Token`) of 64 lower-case hex characters; only its digest is stored | the session cookie, a one-time link or a pending login: the app decides which and how long it lives |
 | session | not a type: the library never keeps one; `session` only judges the two times of one (`session::Times`) | the app's signed-in state, its store, its limits and the cleanup job |
 | idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
+| sealed item | `sealed::Sealed`: content under its own data key, the data key wrapped under the master key, bound to a `sealed::Context` of ids | an uploaded file or other large private value and its row |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
