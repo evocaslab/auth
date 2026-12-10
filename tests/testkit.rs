@@ -289,3 +289,80 @@ fn a_missing_dummy_hash_shows_in_the_timing() {
     let report = run(|| server(Hole::SkipsHash, params), &limits);
     assert!(report.broke(Rule::SameCost), "{report:?}");
 }
+
+/// The engine app, made slow on chosen wrong passwords: `slow` gets the login and how many wrong
+/// passwords this client has sent it, this one included.
+struct Slowed<'a> {
+    app: Server,
+    sent: HashMap<(String, String), usize>,
+    slow: &'a dyn Fn(&str, usize) -> bool,
+}
+
+impl App for Slowed<'_> {
+    fn accounts(&self) -> Accounts {
+        self.app.accounts()
+    }
+
+    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+        if password != PASSWORD && password.len() < 100 {
+            let sent = self
+                .sent
+                .entry((login.to_owned(), client.to_owned()))
+                .or_default();
+            *sent += 1;
+            if (self.slow)(login, *sent) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        self.app.sign_in(login, password, client)
+    }
+
+    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+        self.app.second_step(pending, code, client)
+    }
+
+    fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply {
+        self.app.enrol_factor(pending, client)
+    }
+}
+
+fn timing_of(slow: &dyn Fn(&str, usize) -> bool) -> auth::testkit::Report {
+    let limits = Limits {
+        lock_probes: 6,
+        timing_samples: 5,
+        ..Limits::default()
+    };
+    let fresh = || Slowed {
+        app: server(Hole::None, Params::cheap()),
+        sent: HashMap::new(),
+        slow,
+    };
+    run(fresh, &limits)
+}
+
+#[test]
+fn a_busy_machine_is_not_a_difference_in_cost() {
+    // Most requests of one case wait, as on a loaded machine; the others show what it costs.
+    let calls = std::cell::Cell::new(0_usize);
+    let report = timing_of(&|login, _| {
+        if login != "pat@example.com" {
+            return false;
+        }
+        calls.set(calls.get() + 1);
+        !calls.get().is_multiple_of(4)
+    });
+    report.assert_passed();
+}
+
+#[test]
+fn a_dearer_locked_account_shows_in_the_timing() {
+    // Only the locked known login pays, on every request.
+    let report = timing_of(&|login, sent| login == "pat@example.com" && sent > 6);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == Rule::SameCost && f.detail.contains("locked")),
+        "{report:?}"
+    );
+}

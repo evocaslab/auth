@@ -130,9 +130,9 @@ pub struct Limits {
     /// Wrong second-step codes, over several pending sign-ins and clients, after which the right one
     /// must be refused.
     pub code_attempts: usize,
-    /// Timed requests per case (the median is compared); `0` skips the timing check.
+    /// Timed requests per case (the fastest of each is compared); `0` skips the timing check.
     pub timing_samples: usize,
-    /// Cases whose medians differ by more than this factor, and by more than
+    /// Cases whose fastest times differ by more than this factor, and by more than
     /// [`Limits::timing_floor`], are told apart.
     pub timing_factor: u32,
     /// Differences below this are noise.
@@ -367,9 +367,11 @@ fn same_answer<A: App>(
     }
 }
 
-fn median(mut samples: Vec<Duration>) -> Duration {
-    samples.sort_unstable();
-    samples[samples.len() / 2]
+/// A busy machine only ever adds time, so the fastest sample is the closest to what a case costs: work
+/// that a case does on every request is in it, and a sample that waited for a core is not. A median
+/// moves as soon as half the samples wait.
+fn fastest(samples: &[Duration]) -> Duration {
+    samples.iter().copied().min().unwrap_or_default()
 }
 
 fn require_alike(
@@ -413,9 +415,9 @@ fn same_cost<A: App>(
             times[i].push(timed(&mut app, login, password, &clients.next()));
         }
     }
-    let medians = times.map(median);
-    for ((name, ..), other) in cases.iter().zip(medians).skip(1) {
-        require_alike(report, limits, (cases[0].0, medians[0]), (name, other));
+    let best = times.map(|samples| fastest(&samples));
+    for ((name, ..), other) in cases.iter().zip(best).skip(1) {
+        require_alike(report, limits, (cases[0].0, best[0]), (name, other));
     }
     // Locked: a real account must not be cheaper (or dearer) than a login nobody has.
     let mut app = fresh();
@@ -432,7 +434,7 @@ fn same_cost<A: App>(
             times[i].push(timed(&mut app, login, WRONG, client));
         }
     }
-    let [known, unknown] = times.map(median);
+    let [known, unknown] = times.map(|samples| fastest(&samples));
     require_alike(
         report,
         limits,
