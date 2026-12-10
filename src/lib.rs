@@ -21,6 +21,7 @@
 //! | [`device`] | known devices for the new-device alert: `issue` a device cookie, `classify` -> `Seen` (`Known`, `New`, `Missing`), `alert` | only a successful sign-in alerts; digests only; forgotten after 400 days |
 //! | [`mail`] | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), `LinkUrl` | token in the fragment; `Debug` and `Display` never show it; subject at most 78 characters, no secret |
 //! | [`federation`] | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in`, `may_link`, `may_unlink`, `assurance` | never a key or a link by e-mail; link only from a fresh, uncapped session; MFA trusted only from a named issuer with fresh claims |
+//! | `oidc` (feature `oidc`) | `OpenID` Connect relying party: `Provider::begin`, `finish`, `begin_step_up`, single-use `Pending` | PKCE S256, one-use state and nonce, `iss`/`aud`/`exp`/signature checked, RS256 and ES256 only, step-up needs an `auth_time` under ten minutes old |
 //! | [`email`] | trim, lower-case, punycode the domain, shape check | ASCII local part, 64 / 254 octets, one `@` |
 //! | [`constant_time_eq`] | timing-safe compare | length-only timing |
 //!
@@ -50,6 +51,8 @@ pub mod email_link;
 pub mod error;
 pub mod federation;
 pub mod mail;
+#[cfg(feature = "oidc")]
+pub mod oidc;
 pub mod password;
 pub mod random;
 pub mod readiness;

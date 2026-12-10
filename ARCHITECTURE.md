@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-09.
+Reviewed against the code on 2026-12-10.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -55,6 +55,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | --- | --- | --- |
 | `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
 | `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn-rs-core`, `p256`, `p384`, `url`, `serde`, `serde_json` |
+| `oidc` | the `oidc` module: OpenID Connect relying party (PKCE, `state`, `nonce`, ID token checks, step-up by `max_age`) | `openidconnect`, `chrono`, `serde`, `serde_json` |
 | `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
 | `testkit` | the `testkit` module: attack checks an app runs against its own sign-in routes | nothing |
 
@@ -85,6 +86,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
 | `src/federation.rs` | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in` -> `Decision`, `may_link`, `may_unlink`, `assurance` -> `Assurance`; no protocol, pure |
+| `src/oidc.rs` | feature `oidc`: `Provider` (authorize URL, callback checks, step-up) over `openidconnect`; returns `federation::Identity` and `Claims`; stores nothing, the app keeps the `Pending` value; the clock is an argument |
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
@@ -102,6 +104,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
 | `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
+| `tests/oidc.rs` | feature `oidc`: a fake in-process issuer (own RSA or EC key, no network); one test per refused check |
 | `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |
 | `tests/context_map.rs` | the context map below against `src/` |
 | `tests/architecture_pins.rs` | codemap, feature table and flow participants against the code |
@@ -142,7 +145,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | Context | Owns (`src/`) | Glossary terms |
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `random`, `hmac`, `error` | user, password, secret |
-| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation` | factor, code, claim, provider identity |
+| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `axum` | token, session, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
 <!-- context-map:end -->
@@ -164,5 +167,5 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite, revoke-all); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | mail | content only: `mail::render(MailKind, &Context)` gives `Rendered` (subject, text, HTML); `mail::LinkUrl` holds the token in the fragment and redacts it in `Debug` and `Display` | the message, its sender, outbox, provider and retries (the shared mail crate) |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
-| claim | not parsed: the library reads no signed tokens; `federation::Claims` holds the assurance claims (`iss`, `amr`, `acr`, `auth_time`) of an ID token the app already verified | the app's cookie or JWT claims, if any |
+| claim | not parsed by default: only with feature `oidc` does `oidc::Provider::finish` verify an ID token; `federation::Claims` holds the assurance claims (`iss`, `amr`, `acr`, `auth_time`) of a verified ID token | the app's cookie or JWT claims, if any |
 | provider identity | `federation::Identity`: the pair (`iss`, `sub`) of an `OpenID` Connect issuer, the only key of a provider user; a `federation::Link` ties it to a user; the e-mail is never part of it | the "Sign in with Google" button, the link table and the provider's profile |
