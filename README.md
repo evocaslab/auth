@@ -41,6 +41,7 @@ is asserted by a test in `tests/practices.rs`. What it is for, step by step: [do
 | `second_factor` | one model for TOTP, security keys and recovery codes: `Enrolled`, `Policy` (`Off` / `Optional` / `Required { since, grace }`), `decide` -> `Decision` (`Proceed`, `Challenge`, `EnrolSoon`, `EnrolNow`), `may_remove` |
 | `federation` | provider sign-in rules (no protocol): `Identity::new(iss, sub)` (never the e-mail), `decide_sign_in` -> `Decision::{SignIn, CreateAccount, RefuseEmailTaken, RefuseNoAccount}` (never a link by e-mail), `may_link` (uncapped session, fresh step-up), `may_unlink` (keeps a way in), `assurance(claims, trusted, now)` -> `Assurance` (`MultiFactor` only from a trusted issuer with `amr`/`acr` and a fresh `auth_time`), then `decide_login(Login::Provider(..))` |
 | `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`) |
+| `oidc` | feature `oidc`: OpenID Connect relying party over `openidconnect` 4: `Provider::begin` -> authorize URL (PKCE `S256`, `state`, `nonce`) and `Pending`, `finish(Pending, Callback, now, http)` -> `Verified { identity, claims, email }`, `begin_step_up` (`max_age=0`, `auth_time` under 10 min, same identity), `PendingLogins` single-use store; the app supplies the HTTP client |
 | `readiness` | `check` -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`. In memory, one server process |
 | `session` | when a signed-in session ends: `Policy::new(idle_timeout, lifetime)` (no default), `check(&Times { created_at, last_seen }, now)` -> `Status::{Live { expires_at }, Expired(Expiry::{Idle, Lifetime})}`, `cutoffs(now)` -> bounds to delete expired rows. Stores nothing |
@@ -63,7 +64,8 @@ assert!(hasher.verify("correct horse battery", &phc));
 
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
 `webauthn` module (pulls in `webauthn-rs-core`, MPL-2.0, with `p256`, `p384`, `url`, `serde`, `serde_json`; needs
-Rust 1.89, the crate's minimum); `axum` adds the `axum` module, the generic cookie-session glue
+Rust 1.89, the crate's minimum); `oidc` adds the `oidc` module (pulls in `openidconnect` 4, MIT, without an HTTP client, with `chrono`, `serde`,
+`serde_json`; see [docs/decisions/0004](docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`);
 `testkit` (no dependencies, for `[dev-dependencies]`) adds attack checks an app runs against its own sign-in routes:
 implement `testkit::App`, then `testkit::run(fresh_app, &Limits::default()).assert_passed()`. It probes equal answers
