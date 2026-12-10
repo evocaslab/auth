@@ -1,5 +1,5 @@
 //! Files at rest: each item sealed under a random data key of its own, which is kept wrapped under a subkey of the
-//! app's master [`Key`] (envelope encryption). [`secret`](crate::secret) is for small secrets under one long-lived
+//! app's master [`Key`] (envelope encryption). [`secret`] is for small secrets under one long-lived
 //! subkey; use this module for uploaded files and other larger content.
 //!
 //! The app stores the three parts of [`Sealed`] and gives the same `label` and [`Context`] to [`open`]. The
