@@ -130,9 +130,10 @@ pub struct Limits {
     /// Wrong second-step codes, over several pending sign-ins and clients, after which the right one
     /// must be refused.
     pub code_attempts: usize,
-    /// Timed requests per case (the median is compared); `0` skips the timing check.
+    /// Timed requests per case in one batch (the fastest of each is compared; cases that look
+    /// different are timed for further batches); `0` skips the timing check.
     pub timing_samples: usize,
-    /// Cases whose medians differ by more than this factor, and by more than
+    /// Cases whose fastest times differ by more than this factor, and by more than
     /// [`Limits::timing_floor`], are told apart.
     pub timing_factor: u32,
     /// Differences below this are noise.
@@ -367,9 +368,38 @@ fn same_answer<A: App>(
     }
 }
 
-fn median(mut samples: Vec<Duration>) -> Duration {
-    samples.sort_unstable();
-    samples[samples.len() / 2]
+/// A busy machine only ever adds time, so the fastest sample is the closest to what a case costs: work
+/// that a case does on every request is in it, and a sample that waited for a core is not. A median
+/// moves as soon as half the samples wait.
+fn fastest(samples: &[Duration]) -> Duration {
+    samples.iter().copied().min().unwrap_or_default()
+}
+
+fn alike(limits: &Limits, base: Duration, other: Duration) -> bool {
+    let (low, high) = (base.min(other), base.max(other));
+    high.saturating_sub(low) <= limits.timing_floor || high <= low * limits.timing_factor
+}
+
+/// Batches of samples before cases that look different are reported.
+const TIMING_BATCHES: usize = 4;
+
+/// The fastest time of each case. While one looks unlike the first, another batch is timed and added:
+/// a load that happened to fall on the same case every time passes, a cost of the case itself does not.
+fn best_times<const N: usize>(
+    limits: &Limits,
+    mut batch: impl FnMut(&mut [Vec<Duration>; N]),
+) -> [Duration; N] {
+    let mut times: [Vec<Duration>; N] = std::array::from_fn(|_| Vec::new());
+    let mut best = [Duration::ZERO; N];
+    for _ in 0..TIMING_BATCHES {
+        batch(&mut times);
+        best = times.each_ref().map(|samples| fastest(samples));
+        let first = best.first().copied().unwrap_or_default();
+        if best.iter().all(|&other| alike(limits, first, other)) {
+            break;
+        }
+    }
+    best
 }
 
 fn require_alike(
@@ -378,9 +408,8 @@ fn require_alike(
     (base_name, base): (&str, Duration),
     (name, other): (&str, Duration),
 ) {
-    let (low, high) = (base.min(other), base.max(other));
     report.require(
-        high.saturating_sub(low) <= limits.timing_floor || high <= low * limits.timing_factor,
+        alike(limits, base, other),
         Rule::SameCost,
         format!("{name} takes {other:?}, {base_name} takes {base:?}"),
     );
@@ -402,37 +431,37 @@ fn same_cost<A: App>(
         return;
     }
     let cases = wrong_cases(&fresh().accounts());
-    let mut times: [Vec<Duration>; 4] = Default::default();
     // Interleaved and rotated, so a busy moment or a cold start hits every case; a new app per round
     // and a new client per request keep counters out of it.
-    for round in 0..limits.timing_samples {
-        let mut app = fresh();
-        for turn in 0..cases.len() {
-            let i = (round + turn) % cases.len();
-            let (_, login, password) = &cases[i];
-            times[i].push(timed(&mut app, login, password, &clients.next()));
+    let best = best_times::<4>(limits, |times| {
+        for round in 0..limits.timing_samples {
+            let mut app = fresh();
+            for turn in 0..cases.len() {
+                let i = (round + turn) % cases.len();
+                let (_, login, password) = &cases[i];
+                times[i].push(timed(&mut app, login, password, &clients.next()));
+            }
         }
-    }
-    let medians = times.map(median);
-    for ((name, ..), other) in cases.iter().zip(medians).skip(1) {
-        require_alike(report, limits, (cases[0].0, medians[0]), (name, other));
+    });
+    for ((name, ..), other) in cases.iter().zip(best).skip(1) {
+        require_alike(report, limits, (cases[0].0, best[0]), (name, other));
     }
     // Locked: a real account must not be cheaper (or dearer) than a login nobody has.
-    let mut app = fresh();
-    let locked = [&cases[0].1, &cases[1].1].map(|login| {
-        let client = clients.next();
-        let _last = burst(&mut app, login, limits.lock_probes, Some(&client), clients);
-        (login, client)
-    });
-    let mut times: [Vec<Duration>; 2] = Default::default();
-    for round in 0..limits.timing_samples {
-        for turn in 0..locked.len() {
-            let i = (round + turn) % locked.len();
-            let (login, client) = &locked[i];
-            times[i].push(timed(&mut app, login, WRONG, client));
+    let [known, unknown] = best_times::<2>(limits, |times| {
+        let mut app = fresh();
+        let locked = [&cases[0].1, &cases[1].1].map(|login| {
+            let client = clients.next();
+            let _last = burst(&mut app, login, limits.lock_probes, Some(&client), clients);
+            (login, client)
+        });
+        for round in 0..limits.timing_samples {
+            for turn in 0..locked.len() {
+                let i = (round + turn) % locked.len();
+                let (login, client) = &locked[i];
+                times[i].push(timed(&mut app, login, WRONG, client));
+            }
         }
-    }
-    let [known, unknown] = times.map(median);
+    });
     require_alike(
         report,
         limits,

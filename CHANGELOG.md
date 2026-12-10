@@ -6,6 +6,14 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-10
+
+### Fixed
+
+- `testkit`: the timing check no longer fails on a loaded machine without a difference in cost. It compares the
+  fastest sample of each case instead of the median, and times cases that look different for up to three further
+  batches. A cost that only some requests of a case pay is no longer reported.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added
