@@ -1,6 +1,6 @@
 # feat/session-expiry
 
-Slice 1 of RelayHub `B-261209-relayhub-users-auth`.
+Slice 1 of session expiry for a consumer app's users.
 
 ## What changed
 
@@ -10,4 +10,4 @@ Slice 1 of RelayHub `B-261209-relayhub-users-auth`.
 
 ## Not in this slice
 
-Tag and release; adoption in RelayHub.
+Tag and release; adoption in the consumer app.
