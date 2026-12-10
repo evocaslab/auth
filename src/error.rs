@@ -20,6 +20,9 @@ pub enum Error {
     Decrypt,
     /// The ids cannot form a [`sealed::Context`](crate::sealed::Context); the text says which rule.
     Context(&'static str),
+    /// A stored [`session_cap::Cap`](crate::session_cap::Cap) text is not one this version writes; refuse
+    /// the request.
+    Cap,
     /// The text is not an acceptable e-mail address; the text says which rule, fit to show the user.
     Email(&'static str),
     /// A WebAuthn ceremony or response was refused (malformed, expired, wrong origin, bad signature, replayed
@@ -45,6 +48,7 @@ impl fmt::Display for Error {
             Self::Key(why) => write!(f, "invalid key: {why}"),
             Self::Decrypt => f.write_str("cannot decrypt the stored secret"),
             Self::Context(why) => write!(f, "invalid sealing context: {why}"),
+            Self::Cap => f.write_str("unknown session cap"),
             Self::Email(rule) => write!(f, "invalid e-mail address: {rule}"),
             Self::WebAuthn(why) => write!(f, "webauthn refused: {why}"),
             Self::UnsupportedCredential => {
