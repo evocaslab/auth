@@ -6,6 +6,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Added
 
 - `sealed`: files at rest. `seal` encrypts the content with XChaCha20-Poly1305 under a random data key per item, wraps
