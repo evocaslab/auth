@@ -1,7 +1,7 @@
 [package]
 # The registry name carries the umbrella prefix; `[lib] name` keeps `use auth::...` (HQ practices/naming-and-rebrand.md).
 name = "evocaslab-auth"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 # MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
 rust-version = "1.89"
