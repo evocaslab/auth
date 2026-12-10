@@ -3,8 +3,8 @@
 //! sign-in proves.
 //!
 //! Pure: no HTTP, no token parsing, no storage, no clock. The protocol (authorize URL, PKCE, token
-//! exchange, ID token signature, `iss`, `aud`, `nonce`, `exp`) is the app's or a future `oidc` feature's
-//! job; this module starts once the ID token is verified and the app holds its claims.
+//! exchange, ID token signature, `iss`, `aud`, `nonce`, `exp`) is the `oidc`
+//! feature's job (`crate::oidc`, off by default) or the app's; this module starts once the ID token is verified and the app holds its claims.
 //!
 //! Rules (each one has a test; reasons in `docs/design/login-methods.md`, section 3):
 //!

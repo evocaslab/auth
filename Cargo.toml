@@ -26,6 +26,10 @@ webauthn = ["dep:webauthn-rs-core", "dep:p256", "dep:p384", "dep:url", "dep:serd
 # axum 0.8 glue for a cookie session (`axum`: `SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers);
 # pulls in `axum` and `axum-extra` (cookie only). The crate stays axum-free by default.
 axum = ["dep:axum", "dep:axum-extra"]
+# OpenID Connect relying party (`oidc`: authorize URL with PKCE S256, single-use state and nonce, callback checks,
+# step-up by `max_age`); pulls in `openidconnect` 4 (MIT, no HTTP client: the app passes its own), `chrono` (its time
+# type), `serde` and `serde_json` (the pending login the app stores). Off by default.
+oidc = ["dep:openidconnect", "dep:chrono", "dep:serde", "dep:serde_json"]
 # Attack checks an app runs against its own sign-in routes (`testkit`); no dependencies. Enable it in
 # `[dev-dependencies]` only.
 testkit = []
@@ -35,8 +39,12 @@ argon2 = "0.6.0"
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 axum-extra = { version = "0.12.6", optional = true, default-features = false, features = ["cookie"] }
 chacha20poly1305 = "0.11.0"
+# Only for the time type `openidconnect` takes (`set_time_fn`); already in its tree.
+chrono = { version = "0.4", optional = true, default-features = false }
 getrandom = "0.4.3"
 idna = "1.1.0"
+# No HTTP client feature: discovery and the token request go through a client function the app supplies.
+openidconnect = { version = "4.1", optional = true, default-features = false }
 qrcodegen = { version = "1.8.0", optional = true }
 sha1 = "0.11"
 sha2 = "0.11.1"
@@ -79,6 +87,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 [[test]]
 name = "axum"
 required-features = ["axum"]
+
+[[test]]
+name = "oidc"
+required-features = ["oidc"]
 
 [[test]]
 name = "testkit"
