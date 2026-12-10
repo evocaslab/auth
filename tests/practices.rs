@@ -5,6 +5,7 @@
 use auth::email;
 use auth::password::{Hasher, MAX_PASSWORD_LEN, Params, Policy, pwned};
 use auth::recovery::{self, CODE_COUNT};
+use auth::sealed::{self, Context, Sealed};
 use auth::secret::{Key, OVERHEAD};
 use auth::throttle::{LockoutPolicy, PendingStore, Throttle};
 use auth::token::{self, Token};
@@ -647,6 +648,37 @@ fn a_missing_or_malformed_key_file_is_refused() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     assert!(matches!(Key::from_file(&path), Err(Error::Key(_))));
+}
+
+// --- files at rest -----------------------------------------------------------------------------
+
+#[test]
+fn a_sealed_file_has_its_own_key_and_opens_only_where_it_was_sealed() {
+    let master = Key::generate();
+    let label = "app:file-key:v1";
+    let here = Context::new(&["app:file:v1", "account:1", "file:2"]).unwrap();
+    let elsewhere = Context::new(&["app:file:v1", "account:3", "file:2"]).unwrap();
+    let first = sealed::seal(&master, label, &here, b"file bytes");
+    let second = sealed::seal(&master, label, &here, b"file bytes");
+    assert_ne!(first.wrapped_key, second.wrapped_key, "one key per item");
+    assert_eq!(
+        sealed::open(&master, label, &here, &first)
+            .unwrap()
+            .as_slice(),
+        b"file bytes"
+    );
+    assert_eq!(
+        sealed::open(&master, label, &elsewhere, &first),
+        Err(Error::Decrypt)
+    );
+    let swapped = Sealed {
+        wrapped_key: second.wrapped_key,
+        ..first
+    };
+    assert_eq!(
+        sealed::open(&master, label, &here, &swapped),
+        Err(Error::Decrypt)
+    );
 }
 
 // --- e-mail ------------------------------------------------------------------------------------
