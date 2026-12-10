@@ -8,6 +8,10 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Added
 
+- `sealed`: files at rest. `seal` encrypts the content with XChaCha20-Poly1305 under a random data key per item, wraps
+  that key under the subkey for the app's label, and binds both to a `Context` of the app's ids; `open` gives one
+  `Error::Decrypt` for a wrong key, label or context, tampering or truncation. New variant `Error::Context` (the enum
+  is non-exhaustive). The stored layout of `secret` is unchanged.
 - Feature `oidc` (off by default): `oidc::Provider` is an OpenID Connect relying party over `openidconnect` 4. It
   builds the authorize URL (PKCE `S256`, random `state` and `nonce`), keeps them in a single-use `Pending` value the app
   stores, and on the callback checks `state`, the pending issuer, the RFC 9207 `iss` parameter, `iss`, `aud`, `nonce`,

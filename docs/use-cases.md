@@ -27,6 +27,7 @@ number) its Given/When/Then lines and the test that proves them.
 | 18 | tell the user about a sign-in from a browser they never used, with a "this was not me" link | a successful sign-in from a new or cookie-less browser alerts, a failed one never does (no flood from guessing), and the link ends every session once | `device`, `email_link` |
 | 19 | take a user from the typed password to a full session without writing the state machine | wrong, unknown, over-long and locked answer alike; a stranger cannot lock the account; a half signed-in session cannot add a factor | `sign_in` |
 | 20 | end a signed-in session after a pause and after an absolute time, and delete the expired rows | a forgotten or stolen session stops working, however busy it is kept | `session` |
+| 21 | keep an uploaded file encrypted in the database | a dump alone shows nothing, a row moved elsewhere does not open, and a key rotation need not re-encrypt the content | `sealed` |
 
 Out of scope: storage, HTTP routes, sessions middleware, sending mail, and the federation protocols (the OAuth and OIDC
 flow and ID token checks, until the planned `oidc` feature; SAML). The app builds those on top; [examples/](../examples) shows a login and a second-factor flow.

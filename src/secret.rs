@@ -167,26 +167,8 @@ impl Key {
     /// # Panics
     /// Never for a secret: the cipher fails only on input near its 256 GiB limit.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "the AEAD fails only on oversized input, never for a secret"
-    )]
     pub fn encrypt(&self, label: &str, plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
-        let nonce_bytes: [u8; NONCE_LEN] = random_bytes();
-        let sealed = self
-            .cipher(label)
-            .encrypt(
-                &XNonce::from(nonce_bytes),
-                Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
-            .expect("XChaCha20-Poly1305 cannot fail for in-memory input");
-        let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
-        out.extend_from_slice(&nonce_bytes);
-        out.extend_from_slice(&sealed);
-        out
+        encrypt_with(self.subkey(label).as_bytes(), plaintext, aad)
     }
 
     /// Decrypt what [`Key::encrypt`] produced, with the same `label` and `aad`.
@@ -194,20 +176,42 @@ impl Key {
     /// # Errors
     /// [`Error::Decrypt`] when the data is too short or tampered, or was made with another key, label or `aad`.
     pub fn decrypt(&self, label: &str, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-        if sealed.len() < OVERHEAD {
-            return Err(Error::Decrypt);
-        }
-        let (nonce, body) = sealed.split_at(NONCE_LEN);
-        let nonce = XNonce::try_from(nonce).map_err(|_| Error::Decrypt)?;
-        self.cipher(label)
-            .decrypt(&nonce, Payload { msg: body, aad })
-            .map_err(|_| Error::Decrypt)
+        decrypt_with(self.subkey(label).as_bytes(), sealed, aad)
     }
+}
 
-    fn cipher(&self, label: &str) -> XChaCha20Poly1305 {
-        let sub = self.subkey(label);
-        XChaCha20Poly1305::new(sub.as_bytes().into())
+/// `nonce || ciphertext || tag` under a raw 32-byte key, with a random nonce.
+#[expect(
+    clippy::expect_used,
+    reason = "the AEAD fails only on oversized input, never for a secret"
+)]
+pub(crate) fn encrypt_with(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    let nonce_bytes: [u8; NONCE_LEN] = random_bytes();
+    let sealed = XChaCha20Poly1305::new(key.into())
+        .encrypt(
+            &XNonce::from(nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .expect("XChaCha20-Poly1305 cannot fail for in-memory input");
+    let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&sealed);
+    out
+}
+
+/// Open what [`encrypt_with`] made.
+pub(crate) fn decrypt_with(key: &[u8; KEY_LEN], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    if sealed.len() < OVERHEAD {
+        return Err(Error::Decrypt);
     }
+    let (nonce, body) = sealed.split_at(NONCE_LEN);
+    let nonce = XNonce::try_from(nonce).map_err(|_| Error::Decrypt)?;
+    XChaCha20Poly1305::new(key.into())
+        .decrypt(&nonce, Payload { msg: body, aad })
+        .map_err(|_| Error::Decrypt)
 }
 
 fn file_error(path: &Path, why: &str) -> Error {
