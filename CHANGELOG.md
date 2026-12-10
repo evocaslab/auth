@@ -6,6 +6,12 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Security
+
+- Lockfile: `p521` 0.14.0 -> 0.14.1 and `ecdsa` 0.17.0 -> 0.17.1 (RUSTSEC-2026-0662, key recovery when signing long
+  prehashes). The library only verifies P-521 signatures, so no key here needs rotation. A consumer's own lockfile
+  needs the same update; a consumer that signs with P-521 reads the advisory first.
+
 ## [0.8.1] - 2026-12-10
 
 ### Fixed
