@@ -5,7 +5,7 @@
 
 use auth::password::pwned;
 use auth::secret::Key;
-use auth::{device, email, email_link, recovery, token, totp};
+use auth::{device, email, email_link, recovery, sealed, token, totp};
 
 /// Cases per property.
 const CASES: u64 = 2_000;
@@ -138,6 +138,32 @@ fn key_hex_parse_never_panics_and_round_trips() {
         let back = Key::from_hex(&key.to_hex()).expect("own hex parses");
         assert_eq!(back.to_hex(), key.to_hex());
     }
+}
+
+#[test]
+fn sealed_open_never_panics_on_any_stored_bytes_and_a_context_is_never_ambiguous() {
+    let master = Key::from_bytes([7; 32]);
+    let own = sealed::Context::new(&["app:file:v1", "row-1"]).expect("context");
+    let good = sealed::seal(&master, "app:file-key:v1", &own, b"bytes");
+    each_case(|seed, rng| {
+        let (ids, noise) = ([rng.text(8), rng.text(8)], rng.text(80).into_bytes());
+        let row = sealed::Sealed {
+            key_id: rng.text(8),
+            wrapped_key: if seed % 2 == 0 {
+                good.wrapped_key.clone()
+            } else {
+                noise.clone()
+            },
+            content: noise,
+        };
+        assert!(
+            sealed::open(&master, "app:file-key:v1", &own, &row).is_err(),
+            "seed {seed}"
+        );
+        let built = sealed::Context::new(&[&ids[0], &ids[1]]);
+        let clean = ids.iter().all(|id| !id.is_empty() && !id.contains('|'));
+        assert_eq!(built.is_ok(), clean, "seed {seed}: {ids:?}");
+    });
 }
 
 #[test]

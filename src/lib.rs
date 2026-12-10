@@ -11,6 +11,7 @@
 //! | [`recovery`] | ten single-use codes, keyed HMAC digests | unbiased symbols, a stolen database does not give the codes |
 //! | [`throttle`] | sliding-window rate limit, lockout rule, pending-login store | refused attempts count; 5 min, 5 wrong codes, single use |
 //! | [`secret`] | XChaCha20-Poly1305 for small secrets, labelled subkeys from one master key | a leaked database alone gives no secret; wrong key, label or AAD fails |
+//! | [`sealed`] | files at rest: a random data key per item wrapped under the master key, XChaCha20-Poly1305, bound to the app's context ids | a row moved elsewhere does not open; rotation re-wraps only the keys |
 //! | [`second_factor`] | factor model shared by TOTP, security keys and recovery codes; `Policy` (off / optional / required + grace) and `decide` | recovery codes never satisfy `required`; the last primary factor cannot be removed |
 //! | `webauthn` (feature `webauthn`) | passkeys and security keys: registration and authentication ceremonies over `CredentialStore` and `CeremonyStore` | single-use ceremony, counter must grow, origin and RP ID checked, several credentials per user |
 //! | [`readiness`] | startup self-check: RP id vs public URL host, origins, secrets key | a misconfigured RP id strands passkeys; one log line and a list of reasons for `/auth/me` |
@@ -57,6 +58,7 @@ pub mod password;
 pub mod random;
 pub mod readiness;
 pub mod recovery;
+pub mod sealed;
 pub mod second_factor;
 pub mod secret;
 pub mod session;
