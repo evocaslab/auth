@@ -1085,6 +1085,35 @@ mod session_expiry {
     }
 }
 
+// --- session cap ---------------------------------------------------------------------------------
+
+mod session_cap {
+    //! Practice: a session may hold less than its user and never more, administrators included
+    //! (least privilege; NIST SP 800-53 AC-6).
+    use auth::Error;
+    use auth::session_cap::{Cap, Class};
+
+    #[test]
+    fn an_administrator_in_a_read_only_session_only_reads() {
+        for class in Class::ALL {
+            // An administrator is granted every class.
+            assert_eq!(
+                Cap::read_only().permits(true, class),
+                class == Class::Read,
+                "{class:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_cap_is_refused_rather_than_read_as_full() {
+        assert!(matches!(
+            Cap::from_column(Some("v2:class:read")),
+            Err(Error::Cap)
+        ));
+    }
+}
+
 // --- second factor policy ----------------------------------------------------------------------
 // The ceremony practices of the `webauthn` module (single use, counter must grow, origin, user binding) are
 // asserted against a software authenticator in `tests/webauthn.rs`.

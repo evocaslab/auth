@@ -5,6 +5,7 @@
 
 use auth::password::pwned;
 use auth::secret::Key;
+use auth::session_cap::{Cap, Class};
 use auth::{device, email, email_link, recovery, sealed, token, totp};
 
 /// Cases per property.
@@ -411,6 +412,36 @@ mod webauthn_rows {
         })
         .to_string()
     }
+}
+
+#[test]
+fn a_cap_column_never_panics_and_what_it_accepts_writes_back_unchanged() {
+    each_case(|seed, rng| {
+        // Half the cases keep the real prefix, so the class list itself is exercised.
+        let tail = if rng.next() % 2 == 0 {
+            (0..rng.next() % 5)
+                .map(|_| {
+                    let at = usize::try_from(rng.next() % 4).expect("fits");
+                    Cap::of([Class::ALL[at]])
+                        .to_column()
+                        .expect("not full")
+                        .replace("v1:class:", "")
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            rng.text(30)
+        };
+        for text in [format!("v1:class:{tail}"), rng.text(40)] {
+            if let Ok(cap) = Cap::from_column(Some(&text)) {
+                assert_eq!(
+                    cap.to_column().as_deref(),
+                    Some(&*text),
+                    "seed {seed}: {text:?}"
+                );
+            }
+        }
+    });
 }
 
 #[test]
