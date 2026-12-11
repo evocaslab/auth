@@ -13,6 +13,10 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
   included; `narrow` never widens; `to_column` / `from_column` give a versioned column text that refuses unknown
   values. New variant `Error::Cap` (the enum is non-exhaustive).
 
+### Security
+
+- `serde_with` 3.17.0 to 3.25.0 in `Cargo.lock`: serializing an empty sequence or map entry with `KeyValueMap` panicked.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
