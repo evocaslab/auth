@@ -1,5 +1,8 @@
 //! The rules of the sign-in engine, each one as an attack that must fail.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
+
 use auth::password::{Hasher, Params};
 use auth::second_factor::{Account, Enrolled, Factor, Policy};
 use auth::sign_in::{
@@ -7,9 +10,21 @@ use auth::sign_in::{
 };
 use time::{Duration, OffsetDateTime};
 
-const RIGHT: &str = "correct horse battery";
 const HOME: &str = "203.0.113.7";
 const ELSEWHERE: &str = "198.51.100.9";
+
+/// Random per test run, so no password is written in the source.
+fn right_password() -> String {
+    static PASSWORD: LazyLock<String> =
+        LazyLock::new(|| format!("{:016x}", RandomState::new().hash_one(0_u8)));
+    PASSWORD.clone()
+}
+
+fn wrong_password() -> String {
+    let mut password = right_password();
+    password.push('!');
+    password
+}
 
 struct App {
     engine: Engine<u64>,
@@ -30,7 +45,7 @@ fn totp() -> Enrolled {
 
 fn app(policy: Policy, enrolled: Enrolled) -> App {
     let hasher = Hasher::new(Params::cheap()).expect("params");
-    let phc = hasher.hash(RIGHT).expect("hash");
+    let phc = hasher.hash(&right_password()).expect("hash");
     App {
         engine: Engine::new(hasher, policy, Config::default()),
         phc,
@@ -63,7 +78,10 @@ impl App {
 
     /// A pending token after the right password.
     fn pending(&self) -> String {
-        match self.password(RIGHT, HOME).expect("right password") {
+        match self
+            .password(&right_password(), HOME)
+            .expect("right password")
+        {
             Next::SecondFactor { pending, .. } | Next::Enrol { pending } => pending.to_string(),
             Next::SignedIn { .. } => panic!("expected a pending sign-in"),
         }
@@ -80,7 +98,8 @@ fn required() -> Policy {
 #[test]
 fn unknown_wrong_long_and_passwordless_accounts_answer_alike() {
     let app = app(Policy::Optional, Enrolled::default());
-    let long = "x".repeat(10_000);
+    let long = String::from('x').repeat(10_000);
+    let right = right_password();
     let typed = |login, password| Typed {
         login,
         password,
@@ -88,9 +107,9 @@ fn unknown_wrong_long_and_passwordless_accounts_answer_alike() {
     };
     let unknown = app
         .engine
-        .password_step(typed("nobody", RIGHT), None, now());
+        .password_step(typed("nobody", &right), None, now());
     let no_password = app.engine.password_step(
-        typed("sso", RIGHT),
+        typed("sso", &right),
         Some(Found {
             password_hash: None,
             ..app.found()
@@ -100,11 +119,14 @@ fn unknown_wrong_long_and_passwordless_accounts_answer_alike() {
     let long_login = "a".repeat(10_000);
     let huge = app
         .engine
-        .password_step(typed(&long_login, RIGHT), None, now());
+        .password_step(typed(&long_login, &right), None, now());
     for got in [unknown, no_password, huge] {
         assert_eq!(got.map(|_| ()), Err(Refused::Wrong));
     }
-    assert!(matches!(app.password("wrong", HOME), Err(Refused::Wrong)));
+    assert!(matches!(
+        app.password(&wrong_password(), HOME),
+        Err(Refused::Wrong)
+    ));
     assert!(matches!(app.password(&long, HOME), Err(Refused::Wrong)));
 }
 
@@ -113,18 +135,18 @@ fn a_third_party_cannot_lock_the_user_out() {
     let app = app(Policy::Optional, Enrolled::default());
     for _ in 0..20 {
         assert!(matches!(
-            app.password("guess", ELSEWHERE),
+            app.password(&wrong_password(), ELSEWHERE),
             Err(Refused::Wrong)
         ));
     }
     // the attacker's own pair stays locked, even with the right password, with the same answer
     assert!(matches!(
-        app.password(RIGHT, ELSEWHERE),
+        app.password(&right_password(), ELSEWHERE),
         Err(Refused::Wrong)
     ));
     // the user signs in as usual
     assert!(matches!(
-        app.password(RIGHT, HOME),
+        app.password(&right_password(), HOME),
         Ok(Next::SignedIn { account: 7, .. })
     ));
 }
@@ -133,11 +155,11 @@ fn a_third_party_cannot_lock_the_user_out() {
 fn the_lock_ignores_case_and_spaces_in_the_login() {
     let app = app(Policy::Optional, Enrolled::default());
     for _ in 0..5 {
-        assert!(app.password("guess", HOME).is_err());
+        assert!(app.password(&wrong_password(), HOME).is_err());
     }
     let typed = Typed {
         login: "  ANN@example.com ",
-        password: RIGHT,
+        password: &right_password(),
         client: HOME,
     };
     let got = app.engine.password_step(typed, Some(app.found()), now());
@@ -152,7 +174,7 @@ fn one_client_spraying_logins_is_throttled() {
         let login = format!("user{i}");
         let typed = Typed {
             login: &login,
-            password: "guess",
+            password: &wrong_password(),
             client: ELSEWHERE,
         };
         last = app.engine.password_step(typed, None, now()).map(|_| ());
@@ -164,8 +186,8 @@ fn one_client_spraying_logins_is_throttled() {
 fn another_password_attempt_leaves_a_pending_sign_in_alone() {
     let app = app(Policy::Optional, totp());
     let token = app.pending();
-    assert!(app.password("wrong", ELSEWHERE).is_err());
-    assert!(app.password(RIGHT, ELSEWHERE).is_ok());
+    assert!(app.password(&wrong_password(), ELSEWHERE).is_err());
+    assert!(app.password(&right_password(), ELSEWHERE).is_ok());
     let attempt = app.engine.begin(&token, HOME, now()).expect("still there");
     assert_eq!(app.engine.finish(attempt, Factor::Totp, now()), Ok(7));
 }
@@ -247,7 +269,7 @@ fn later_password_steps_never_push_a_pending_sign_in_out() {
     for i in 0..30 {
         let client = format!("client{i}");
         for _ in 0..5 {
-            assert!(app.password(RIGHT, &client).is_ok());
+            assert!(app.password(&right_password(), &client).is_ok());
         }
     }
     assert_eq!(app.engine.pending_account(&token, now()), Some(7));
@@ -336,7 +358,7 @@ fn an_unknown_login_locks_exactly_like_a_known_one() {
     let app = app(Policy::Optional, Enrolled::default());
     let typed = Typed {
         login: "nobody",
-        password: "guess",
+        password: &wrong_password(),
         client: HOME,
     };
     for _ in 0..8 {
@@ -350,7 +372,7 @@ fn a_stored_marker_that_is_no_hash_is_just_wrong() {
     let app = app(Policy::Optional, Enrolled::default());
     let typed = Typed {
         login: "disabled",
-        password: RIGHT,
+        password: &right_password(),
         client: HOME,
     };
     for marker in ["", "!", "$argon2id$v=19$m=8,t=1,p=1"] {
@@ -371,11 +393,11 @@ fn an_old_hash_asks_for_a_rehash() {
         ..Params::cheap()
     })
     .expect("params")
-    .hash(RIGHT)
+    .hash(&right_password())
     .expect("hash");
     let typed = Typed {
         login: "ann",
-        password: RIGHT,
+        password: &right_password(),
         client: HOME,
     };
     let found = Found {
