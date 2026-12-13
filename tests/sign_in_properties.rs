@@ -1,6 +1,9 @@
 //! Random operation sequences against `sign_in::Engine`, checked against what must always hold.
 //! Dependency-free and seeded like `tests/properties.rs`: a failing case names its seed.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
+
 use auth::password::{Hasher, Params};
 use auth::second_factor::{Account, Enrolled, Factor, Policy};
 use auth::sign_in::{Attempt, Config, Engine, Found, Next, Typed};
@@ -8,9 +11,14 @@ use time::{Duration, OffsetDateTime};
 
 const CASES: u64 = 60;
 const STEPS: usize = 120;
-const PASSWORD: &str = "correct horse battery";
 /// Accounts below this one have TOTP; this one must enrol its first factor.
 const UNENROLLED: u64 = 2;
+
+fn right_password() -> &'static str {
+    static PASSWORD: LazyLock<String> =
+        LazyLock::new(|| format!("{:016x}", RandomState::new().hash_one(())));
+    PASSWORD.as_str()
+}
 
 struct Rng(u64);
 
@@ -102,9 +110,10 @@ impl Model {
         let account = self.rng.account();
         let right = self.rng.below(4) != 0;
         let client = self.client();
+        let password = right_password();
         let typed = Typed {
             login: &format!("user{account}"),
-            password: if right { PASSWORD } else { "guess" },
+            password: if right { password } else { &password[1..] },
             client: &client,
         };
         let found = Found {
@@ -290,7 +299,7 @@ impl Model {
 fn no_sequence_of_steps_breaks_the_pending_rules() {
     let phc = Hasher::new(Params::cheap())
         .expect("params")
-        .hash(PASSWORD)
+        .hash(right_password())
         .expect("hash");
     let (mut finished, mut pair_locked, mut account_locked) = (0, 0, 0);
     for seed in 1..=CASES {
