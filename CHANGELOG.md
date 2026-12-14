@@ -6,6 +6,16 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
+### Added
+
+- Module `key_ring`: envelope encryption for an app's own record layout. `KeyRing` holds rotatable key-encryption keys
+  and reads their file (hex keys, newest first; refused when group or others can access it), `RingKey::wrap` /
+  `unwrap_data_key` handle a per-record data key, `encrypt` / `decrypt` and `associated_data` the values, and
+  `create_file` writes a new `0600` ring without replacing one. Keys are zeroized on drop and `Debug` shows ids only.
+  No new dependency or feature.
+
 ## [0.10.1] - 2026-12-14
 
 ### Changed

@@ -3,6 +3,7 @@
 //! case names its seed and input). Moving to `proptest` (with shrinking) is a dependency decision, see
 //! `docs/backlog/B-261110-proptest-for-property-tests.md`.
 
+use auth::key_ring::KeyRing;
 use auth::password::pwned;
 use auth::secret::Key;
 use auth::session_cap::{Cap, Class};
@@ -412,6 +413,23 @@ mod webauthn_rows {
         })
         .to_string()
     }
+}
+
+#[test]
+fn a_key_ring_file_never_panics_and_what_it_accepts_writes_back_unchanged() {
+    each_case(|seed, rng| {
+        let noise = rng.text(200);
+        // One or two good lines around the noise, so that accepted rings are exercised too.
+        let good = format!("{:02x}", rng.next() % 256).repeat(32);
+        for text in [noise.clone(), good.clone(), format!("{good}\n#{noise}")] {
+            if let Ok(ring) = KeyRing::parse(&text) {
+                let written = ring.to_file_text();
+                let back = KeyRing::parse(&written).expect("own text parses");
+                assert_eq!(back.ids(), ring.ids(), "seed {seed}: {text:?}");
+                assert_eq!(*back.to_file_text(), *written, "seed {seed}");
+            }
+        }
+    });
 }
 
 #[test]
