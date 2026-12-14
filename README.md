@@ -19,14 +19,14 @@ From [crates.io](https://crates.io/crates/evocaslab-auth), for versions publishe
 ```toml
 [dependencies]
 # The package is `evocaslab-auth`; the key `auth` keeps `use auth::...`.
-auth = { version = "0.10.0", package = "evocaslab-auth" }
+auth = { version = "0.10.1", package = "evocaslab-auth" }
 ```
 
 Or a git dependency pinned to a tag, never a branch (`Cargo.lock` records the commit):
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/evocaslab/auth", tag = "v0.10.0", package = "evocaslab-auth" }
+auth = { git = "https://github.com/evocaslab/auth", tag = "v0.10.1", package = "evocaslab-auth" }
 ```
 
 ## Use

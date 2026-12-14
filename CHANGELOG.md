@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-14
+
+### Changed
+
+- The changelog names no particular consuming app; the migration notes use placeholders (`<app>`, `<APP>`). No code
+  change.
+
 ### Security
 
 - `Debug` no longer prints secrets in `step_up::Proof` (the typed password or TOTP code), `step_up::Credentials` (the
@@ -122,9 +129,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ### Changed
 
-- The package is renamed `auth` → `evocaslab-auth` (the umbrella prefix, HQ practices/naming-and-rebrand.md); the
-  library name stays `auth`, so `use auth::...` is unchanged. __Migration__: keep the dependency key and add the
-  package, `auth = { git = "https://github.com/evocaslab/auth", tag = "...", package = "evocaslab-auth" }`, then
+- The package is renamed `auth` → `evocaslab-auth` (the umbrella prefix); the library name stays `auth`, so
+  `use auth::...` is unchanged. __Migration__: keep the dependency key and add the package, `auth = { git = "https://github.com/evocaslab/auth", tag = "...", package = "evocaslab-auth" }`, then
   `cargo update -p evocaslab-auth`.
 - The check and scan workflows run only on GitHub-hosted runners (a public repo never uses a self-hosted one; the
   `RUNNER` repo variable is no longer read); the scan skips with a notice until the scanner ships as a public action.
@@ -185,7 +191,7 @@ Nothing breaks for 0.5.0 users.
 ### Changed
 
 - Fresh public history: the repo starts again from one commit of this tree under the org identity; the old
-  history and tags up to v0.5.0 stay in the private archive repo `auth-history`. __Migration__: move the
+  history and tags up to v0.5.0 stay in a private archive. __Migration__: move the
   git tag pin to `v0.5.1` (older tags are not in this repo) and run `cargo update -p auth`.
 - License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) instead of `LicenseRef-Proprietary`.
 - The TOTP rendering test builds its `secret=` expectation from the RFC 6238 base32 constant, so a secret scan of
@@ -241,7 +247,6 @@ Nothing breaks for 0.4.0 users.
   `MIN_PASSKEYS_FOR_PASSWORDLESS`), `Factor::Passkey` (`may_remove` keeps the last passkey while passwordless is on),
   `Login::{Password, Passkey}` and `decide_login` (a passkey login proceeds with no second factor, or is
   `Decision::PasswordlessOff` when the account did not opt in).
-- Requested by R-2611041801-907e.
 
 ### Changed (breaking)
 
@@ -287,22 +292,20 @@ MSRV: building with `webauthn` needs Rust 1.86 (the crate's 1.87 covers it). Not
 
 __Migration__ (nothing breaks for 0.1.0 users; this is for adopting the modules):
 
-- hq-auth `SecretKey` / teleporto `AuthKey` -> `secret::Key`: `encrypt` and `decrypt` take the subkey label as first
-  argument (pass the old `"hq-web:totp-secret:v1"` / `"teleporto:totp-secret:v1"` and stored ciphertexts keep
-  decrypting; layout and `id` are unchanged). `encrypt` returns `Vec<u8>` (no `Result`). `load_or_create` becomes
-  `from_file` (refuses an open file) plus `create_file` (parent directory must exist, caller creates it).
-  `recovery_digest` is `recovery::digest(key.subkey(old_label).as_bytes(), code)`; `setup_code` stays in the app.
-  `default_key_path` and the `TELEPORTO__AUTH__KEY` env var are the app's to read.
-- hq-auth `email::normalize_email`, optiomni `email::normalize`, teleporto `normalize_email`: one `email::normalize`
-  returning `Error::Email(reason)`. Stricter than each copy: the local part must be ASCII (teleporto already,
-  optiomni did not check), none of `<>,;"` anywhere (new for all), domain labels 1 to 63 octets without leading or
-  trailing `-` (optiomni did not check), domain <= 253. A non-ASCII domain is punycoded (hq-auth refused it;
-  teleporto lower-cased ASCII only and refused it). Existing stored addresses that break these rules need a look.
+- An app's own key type (`SecretKey`, `AuthKey`) -> `secret::Key`: `encrypt` and `decrypt` take the subkey label as
+  first argument (pass the old label, for example `"<app>-web:totp-secret:v1"` or `"<app>:totp-secret:v1"`, and stored
+  ciphertexts keep decrypting; layout and `id` are unchanged). `encrypt` returns `Vec<u8>` (no `Result`).
+  `load_or_create` becomes `from_file` (refuses an open file) plus `create_file` (parent directory must exist, caller
+  creates it). `recovery_digest` is `recovery::digest(key.subkey(old_label).as_bytes(), code)`; `setup_code` stays in
+  the app. `default_key_path` and an env var such as `<APP>__AUTH__KEY` are the app's to read.
+- An app's own `email::normalize` / `normalize_email` -> one `email::normalize` returning `Error::Email(reason)`.
+  Stricter than some earlier copies: the local part must be ASCII, none of `<>,;"` anywhere, domain labels 1 to 63
+  octets without leading or trailing `-`, domain <= 253. A non-ASCII domain is punycoded (earlier copies refused it).
+  Existing stored addresses that break these rules need a look.
 
 ## [0.1.0] - 2026-11-01
 
-First release: the best piece of each of the four diverged copies (HQ `hq-auth`, teleporto, another
-app, optiomni), as one crate.
+First release: the best piece of each of four diverged copies in separate apps, as one crate.
 
 ### Added
 
@@ -314,7 +317,8 @@ app, optiomni), as one crate.
 - `constant_time_eq`: constant-time byte comparison (now over `subtle`).
 - Practice tests in `tests/practices.rs`.
 
-[Unreleased]: https://github.com/evocaslab/auth/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/evocaslab/auth/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/evocaslab/auth/compare/v0.10.0...v0.10.1
 [0.5.0]: https://github.com/evocaslab/auth/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/evocaslab/auth/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/evocaslab/auth/compare/v0.2.0...v0.3.0
