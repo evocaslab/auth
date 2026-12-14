@@ -43,6 +43,7 @@ lines first), then run the app's tests.
 | Rate limit and lockout | `throttle` | `Throttle::check` (answer 429 with `Retry-After`), `LockoutPolicy`, `PendingStore` for the code step |
 | Encrypt a seed at rest | `secret` | `Key::from_file`, `encrypt` / `decrypt` with a label and the row id as AAD; `totp::Secret::seal` / `open` |
 | Encrypt an uploaded file at rest | `sealed` | `Context::new(&["app:file:v1", owner, item])`, `seal` / `open` with a label; store `key_id`, `wrapped_key`, `content`; limit the size |
+| Encrypt records with rotatable keys | `key_ring` | `KeyRing::load`, a random data key per record, `newest().wrap`, `encrypt` / `decrypt` with `associated_data` of the row ids; store the key id, wrapped key, nonce, ciphertext |
 | Re-check before a sensitive action | `step_up` | `StepUp::check` with a password, a TOTP code or a fresh passkey assertion |
 | Startup self-check | `readiness` | `check(&Input)`; log `Report::summary`, expose `Report::problems` |
 | E-mail as the account key | `email` | `normalize` once at the edge, then compare plain strings |

@@ -3,6 +3,7 @@
 //! every consumer: CHANGELOG entry.
 
 use auth::email;
+use auth::key_ring::KeyRing;
 use auth::password::{Hasher, MAX_PASSWORD_LEN, Params, Policy, pwned};
 use auth::recovery::{self, CODE_COUNT};
 use auth::sealed::{self, Context, Sealed};
@@ -678,6 +679,25 @@ fn a_sealed_file_has_its_own_key_and_opens_only_where_it_was_sealed() {
     assert_eq!(
         sealed::open(&master, label, &here, &swapped),
         Err(Error::Decrypt)
+    );
+}
+
+#[test]
+fn a_rotated_ring_opens_old_records_and_wraps_new_ones_with_the_newest_key() {
+    let old = KeyRing::from_keys(vec![[1_u8; 32]]).unwrap();
+    let data_key = [5_u8; 32];
+    let wrapped = old.newest().wrap(&data_key, b"record 1");
+    let rotated = KeyRing::from_keys(vec![[2_u8; 32], [1_u8; 32]]).unwrap();
+    let opened = rotated
+        .get(old.newest().id())
+        .and_then(|key| key.unwrap_data_key(&wrapped, b"record 1"));
+    assert_eq!(opened.as_deref(), Some(&data_key));
+    assert_ne!(rotated.newest().id(), old.newest().id());
+    assert!(
+        rotated
+            .newest()
+            .unwrap_data_key(&wrapped, b"record 1")
+            .is_none()
     );
 }
 

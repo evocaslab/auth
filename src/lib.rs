@@ -12,6 +12,7 @@
 //! | [`throttle`] | sliding-window rate limit, lockout rule, pending-login store | refused attempts count; 5 min, 5 wrong codes, single use |
 //! | [`secret`] | XChaCha20-Poly1305 for small secrets, labelled subkeys from one master key | a leaked database alone gives no secret; wrong key, label or AAD fails |
 //! | [`sealed`] | files at rest: a random data key per item wrapped under the master key, XChaCha20-Poly1305, bound to the app's context ids | a row moved elsewhere does not open; rotation re-wraps only the keys |
+//! | [`key_ring`] | envelope encryption for the app's own record layout: a ring of key-encryption keys and its file, data-key wrap, length-prefixed associated data | a record moved elsewhere does not open; old keys open old records until re-wrapped; an open ring file is refused and never replaced |
 //! | [`second_factor`] | factor model shared by TOTP, security keys and recovery codes; `Policy` (off / optional / required + grace) and `decide` | recovery codes never satisfy `required`; the last primary factor cannot be removed |
 //! | `webauthn` (feature `webauthn`) | passkeys and security keys: registration and authentication ceremonies over `CredentialStore` and `CeremonyStore` | single-use ceremony, counter must grow, origin and RP ID checked, several credentials per user |
 //! | [`readiness`] | startup self-check: RP id vs public URL host, origins, secrets key | a misconfigured RP id strands passkeys; one log line and a list of reasons for `/auth/me` |
@@ -52,6 +53,7 @@ pub mod email;
 pub mod email_link;
 pub mod error;
 pub mod federation;
+pub mod key_ring;
 pub mod mail;
 #[cfg(feature = "oidc")]
 pub mod oidc;

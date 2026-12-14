@@ -83,6 +83,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys |
 | `src/sealed.rs` | files at rest: `seal` / `open` under a data key per item, wrapped by `Key`; `Context` of ids; pure, the app stores `Sealed` |
+| `src/key_ring.rs` | envelope encryption for an app's own record layout: `KeyRing` of key-encryption keys, its `0600` file, data-key wrap, value `encrypt` / `decrypt`, `associated_data` framing |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text; no storage, no clock, pure |
@@ -103,6 +104,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
 | `tests/session_cap.rs` | the cap's laws, one test each, over every cap and class |
 | `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
+| `tests/key_ring.rs` | key ring: file format and mode, never replaced, redacted `Debug`, wrap and value round trip, and a stored value made before the move |
 | `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
 | `tests/properties.rs` | parsers of client text never panic and round-trip |
@@ -142,6 +144,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   unknown column text is refused (`tests/session_cap.rs`, `tests/practices.rs`).
 - A sealed file opens only under the master key, label and context ids that sealed it; every item has its own data
   key, and the stored layout does not change (`tests/sealed.rs`, `tests/practices.rs`).
+- A key ring's file and what its keys wrapped or sealed stay readable; a ring file open to group or others is refused,
+  an existing one is never replaced, and no error or `Debug` output carries a key (`tests/key_ring.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -154,7 +158,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 <!-- context-map:start -->
 | Context | Owns (`src/`) | Glossary terms |
 | --- | --- | --- |
-| identity | `password`, `email`, `secret`, `sealed`, `random`, `hmac`, `error` | user, password, secret, sealed item |
+| identity | `password`, `email`, `secret`, `sealed`, `key_ring`, `random`, `hmac`, `error` | user, password, secret, sealed item, key ring |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `axum` | token, session, session cap, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
@@ -172,6 +176,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | session cap | `session_cap::Cap`: the permission classes one session may use; access is the user's rights ∩ cap, it only narrows | the nullable session column, the class of each permission, the chooser and the banner |
 | idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
 | sealed item | `sealed::Sealed`: content under its own data key, the data key wrapped under the master key, bound to a `sealed::Context` of ids | an uploaded file or other large private value and its row |
+| key ring | `key_ring::KeyRing`: the key-encryption keys, newest first; the newest wraps data keys, the older ones open what a rotation has not reached | the key file's path, the record layout, the labels and the rotation job |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |

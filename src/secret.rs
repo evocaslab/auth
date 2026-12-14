@@ -181,11 +181,24 @@ impl Key {
 }
 
 /// `nonce || ciphertext || tag` under a raw 32-byte key, with a random nonce.
+pub(crate) fn encrypt_with(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    let (nonce, sealed) = encrypt_parts(key, plaintext, aad);
+    let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    out
+}
+
+/// The random nonce and `ciphertext || tag`, for a layout that keeps them apart.
 #[expect(
     clippy::expect_used,
     reason = "the AEAD fails only on oversized input, never for a secret"
 )]
-pub(crate) fn encrypt_with(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+pub(crate) fn encrypt_parts(
+    key: &[u8; KEY_LEN],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> ([u8; NONCE_LEN], Vec<u8>) {
     let nonce_bytes: [u8; NONCE_LEN] = random_bytes();
     let sealed = XChaCha20Poly1305::new(key.into())
         .encrypt(
@@ -196,10 +209,7 @@ pub(crate) fn encrypt_with(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) ->
             },
         )
         .expect("XChaCha20-Poly1305 cannot fail for in-memory input");
-    let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
-    out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&sealed);
-    out
+    (nonce_bytes, sealed)
 }
 
 /// Open what [`encrypt_with`] made.
@@ -208,10 +218,20 @@ pub(crate) fn decrypt_with(key: &[u8; KEY_LEN], sealed: &[u8], aad: &[u8]) -> Re
         return Err(Error::Decrypt);
     }
     let (nonce, body) = sealed.split_at(NONCE_LEN);
-    let nonce = XNonce::try_from(nonce).map_err(|_| Error::Decrypt)?;
+    decrypt_parts(key, nonce, body, aad).ok_or(Error::Decrypt)
+}
+
+/// Open what [`encrypt_parts`] made; `None` for any mismatch, also a nonce of another length.
+pub(crate) fn decrypt_parts(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8],
+    body: &[u8],
+    aad: &[u8],
+) -> Option<Vec<u8>> {
+    let nonce = XNonce::try_from(nonce).ok()?;
     XChaCha20Poly1305::new(key.into())
         .decrypt(&nonce, Payload { msg: body, aad })
-        .map_err(|_| Error::Decrypt)
+        .ok()
 }
 
 fn file_error(path: &Path, why: &str) -> Error {
@@ -219,28 +239,29 @@ fn file_error(path: &Path, why: &str) -> Error {
 }
 
 /// Refuse a key file that group or others can read or write.
-#[cfg(unix)]
 fn check_mode(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = fs::metadata(path)
-        .map_err(|source| file_error(path, &source.to_string()))?
-        .permissions()
-        .mode()
-        & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(file_error(
+    match open_mode(path).map_err(|source| file_error(path, &source.to_string()))? {
+        Some(mode) => Err(file_error(
             path,
             &format!("mode {mode:04o} is open to others; run `chmod 600`"),
-        ));
+        )),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The file's mode when group or others can read or write it, else `None`.
+#[cfg(unix)]
+pub(crate) fn open_mode(path: &Path) -> std::io::Result<Option<u32>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+    Ok((mode & 0o077 != 0).then_some(mode))
 }
 
 /// No mode bits to check off unix.
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as the unix check")]
-fn check_mode(_path: &Path) -> Result<()> {
-    Ok(())
+pub(crate) fn open_mode(_path: &Path) -> std::io::Result<Option<u32>> {
+    Ok(None)
 }
 
 #[cfg(test)]
