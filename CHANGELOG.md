@@ -6,12 +6,20 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
 ### Added
 
 - `session_cap`: a session that holds less than its user. `Cap` over permission `Class`es (`Read`, `SensitiveRead`,
   `Write`, `Manage`); access is the user's rights intersected with the cap (`permits`, `limit`), administrators
   included; `narrow` never widens; `to_column` / `from_column` give a versioned column text that refuses unknown
   values. New variant `Error::Cap` (the enum is non-exhaustive).
+
+### Changed
+
+- The crate can be published to crates.io as `evocaslab-auth` (the import stays `auth`): the release workflow has a
+  `publish` job that stays off until the repo variable `PUBLISH_CRATES` is `true`. The package holds the sources, the
+  README, the changelog, the security policy and the licenses only.
 
 ### Security
 

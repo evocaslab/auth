@@ -8,7 +8,7 @@ their own framework and storage.
 - **Why.** No framework, no storage, no clock: your app supplies them, so the library fits any web stack. Each
   practice of HQ [auth-and-security](https://github.com/evocaslab/hq/blob/main/practices/auth-and-security.md) is
   asserted by a test.
-- **How.** Add `auth` as a git dependency pinned to a tag (see [Install](#install)), then start from
+- **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
 Part of [evocaslab](https://github.com/evocaslab); rules for its shared libraries: HQ
@@ -16,12 +16,19 @@ Part of [evocaslab](https://github.com/evocaslab); rules for its shared librarie
 
 ## Install
 
-A git dependency pinned to a tag, never a branch (`Cargo.lock` records the commit):
+From [crates.io](https://crates.io/crates/evocaslab-auth), for versions published there (the first is 0.10.0):
 
 ```toml
 [dependencies]
 # The package is `evocaslab-auth`; the key `auth` keeps `use auth::...`.
-auth = { git = "https://github.com/evocaslab/auth", tag = "v0.9.0", package = "evocaslab-auth" }
+auth = { version = "0.10.0", package = "evocaslab-auth" }
+```
+
+Or a git dependency pinned to a tag, never a branch (`Cargo.lock` records the commit):
+
+```toml
+[dependencies]
+auth = { git = "https://github.com/evocaslab/auth", tag = "v0.10.0", package = "evocaslab-auth" }
 ```
 
 ## Use
@@ -120,7 +127,7 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 
 ## Upgrading
 
-1. Change `tag = "vX.Y.Z"` in the consumer's `Cargo.toml`, run `cargo update -p auth` (`-p evocaslab-auth` once the package carries the prefix).
+1. Change `version` (crates.io) or `tag = "vX.Y.Z"` (git) in the consumer's `Cargo.toml`, run `cargo update -p auth` (`-p evocaslab-auth` once the package carries the prefix).
 2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the **Migration** lines first.
 3. Run the consumer's gate and its compatibility test; if red, stay on the old tag and file an item.
 
@@ -150,6 +157,11 @@ just q-fast      # edit loop
 just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
 just release 0.3.0        # on a clean main with a green gate: tag v0.3.0 (add `push` to push it)
 ```
+
+`.github/workflows/release.yml` creates the GitHub release for a `v*` tag and, while the repo variable
+`PUBLISH_CRATES` is `true`, publishes the crate to crates.io from the environment `crates-io` (the secret
+`CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise). For an existing tag:
+`gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
 advisory shows up without a commit.
