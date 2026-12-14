@@ -1,7 +1,7 @@
 [package]
 # The registry name carries the umbrella prefix; `[lib] name` keeps `use auth::...` (HQ practices/naming-and-rebrand.md).
 name = "evocaslab-auth"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 # MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
 rust-version = "1.89"
@@ -9,8 +9,8 @@ description = "evocaslab auth primitives: Argon2id passwords, TOTP, WebAuthn, se
 repository = "https://github.com/evocaslab/auth"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-# Private library: `cargo publish` is refused; delivery is a git tag (HQ practices/shared-libraries.md).
-publish = false
+# The crate on the registry carries the library and its texts, not the repo tooling.
+include = ["/src", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE*"]
 
 [lib]
 name = "auth"
