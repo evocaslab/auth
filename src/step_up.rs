@@ -56,8 +56,9 @@ pub enum Method {
     Passkey,
 }
 
-/// What the user sent. Borrowed; the app keeps ownership of the input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the user sent. Borrowed; the app keeps ownership of the input. `Debug` hides the password
+/// and the code.
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Proof<'a> {
     /// The typed password.
@@ -72,6 +73,19 @@ pub enum Proof<'a> {
     },
 }
 
+impl std::fmt::Debug for Proof<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) => f.write_str("Password(..)"),
+            Self::Totp(_) => f.write_str("Totp(..)"),
+            Self::Passkey { asserted_at } => f
+                .debug_struct("Passkey")
+                .field("asserted_at", asserted_at)
+                .finish(),
+        }
+    }
+}
+
 impl Proof<'_> {
     /// The method this proof claims.
     #[must_use]
@@ -84,8 +98,8 @@ impl Proof<'_> {
     }
 }
 
-/// What the app knows about the user, loaded from its own storage.
-#[derive(Clone, Copy, Debug)]
+/// What the app knows about the user, loaded from its own storage. `Debug` hides the stored hash.
+#[derive(Clone, Copy)]
 pub struct Credentials<'a> {
     /// Checks the password (and burns time when there is none to check).
     pub hasher: &'a Hasher,
@@ -95,6 +109,17 @@ pub struct Credentials<'a> {
     pub totp: Option<&'a Secret>,
     /// The last accepted TOTP step (replay guard), if any.
     pub totp_last_step: Option<u64>,
+}
+
+impl std::fmt::Debug for Credentials<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("hasher", &self.hasher)
+            .field("password_set", &self.password_hash.is_some())
+            .field("totp", &self.totp)
+            .field("totp_last_step", &self.totp_last_step)
+            .finish()
+    }
 }
 
 /// A successful step-up.

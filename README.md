@@ -1,18 +1,16 @@
 # auth
 
 auth is a Rust library with the building blocks for a web login with a mandatory second factor, for apps that bring
-their own framework and storage.
+their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
+[`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
 
 - **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
   and the policy for adding and removing factors.
-- **Why.** No framework, no storage, no clock: your app supplies them, so the library fits any web stack. Each
-  practice of HQ [auth-and-security](https://github.com/evocaslab/hq/blob/main/practices/auth-and-security.md) is
-  asserted by a test.
+- **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
+  web stack. Each security rule the library promises is asserted by a test in
+  [`tests/practices.rs`](tests/practices.rs).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
-
-Part of [evocaslab](https://github.com/evocaslab); rules for its shared libraries: HQ
-[shared-libraries](https://github.com/evocaslab/hq/blob/main/practices/shared-libraries.md).
 
 ## Install
 
@@ -33,9 +31,7 @@ auth = { git = "https://github.com/evocaslab/auth", tag = "v0.10.0", package = "
 
 ## Use
 
-Primitives for a web login with mandatory two-factor; no framework, no storage, no clock (functions take `now`).
-Each practice of HQ [auth-and-security](https://github.com/evocaslab/hq/blob/main/practices/auth-and-security.md)
-is asserted by a test in `tests/practices.rs`. What it is for, step by step: [docs/use-cases.md](docs/use-cases.md).
+What it is for, step by step: [docs/use-cases.md](docs/use-cases.md).
 
 | Module | What |
 | --- | --- |
@@ -127,11 +123,12 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 
 ## Upgrading
 
-1. Change `version` (crates.io) or `tag = "vX.Y.Z"` (git) in the consumer's `Cargo.toml`, run `cargo update -p auth` (`-p evocaslab-auth` once the package carries the prefix).
-2. Read [CHANGELOG.md](CHANGELOG.md) between the two tags, the **Migration** lines first.
-3. Run the consumer's gate and its compatibility test; if red, stay on the old tag and file an item.
+1. Change `version` (crates.io) or `tag = "vX.Y.Z"` (git) in your `Cargo.toml`, then run
+   `cargo update -p evocaslab-auth`.
+2. Read [CHANGELOG.md](CHANGELOG.md) between the two versions, the **Migration** lines first.
+3. Run your app's tests; if they fail, stay on the old version and open an issue.
 
-A fix needed in the library is a branch here and a new patch release, never a `[patch]` in the consumer.
+A fix needed in the library is a pull request here and a new patch release, rather than a `[patch]` in your app.
 
 ## Use with AI agents
 
@@ -143,11 +140,9 @@ targets auth 0.5 or later. The library has no CLI, so there is no `--json` contr
 
 ## Security
 
-Report a vulnerability privately; known advisories in the dependency tree and why they stay are listed in
-[SECURITY.md](SECURITY.md). `just q-bulwark` runs the bulwark static scan (needs `bulwark` on PATH and `BULWARK_RULES`).
-In CI, `.github/workflows/scan.yml` runs the same scanner (as `ommascan-ci`) on pushes to `main` and on this repo's own
-pull requests, failing on a high finding. It runs on a GitHub-hosted runner, whose image has no scanner yet, so it
-skips with a notice until the scanner ships as a public action. No workflow here uses a self-hosted runner.
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says; it also lists the known advisories in the
+dependency tree and why they stay. The gate runs `cargo deny` over the dependencies, and GitHub code scanning and
+Dependabot watch the repo.
 
 ## Develop
 
@@ -155,7 +150,7 @@ skips with a notice until the scanner ships as a public action. No workflow here
 just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-semver-checks via `cargo install --locked`)
 just q-fast      # edit loop
 just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
-just release 0.3.0        # on a clean main with a green gate: tag v0.3.0 (add `push` to push it)
+just release X.Y.Z        # maintainers: on a clean main with a green gate, tag vX.Y.Z (add `push` to push it)
 ```
 
 `.github/workflows/release.yml` creates the GitHub release for a `v*` tag and, while the repo variable
@@ -187,8 +182,6 @@ Generated from `needs.yaml` (`needs render`).
 | `cargo-semver-checks` (tool) | develop, release | optional | catches an accidental API break against the last tag |
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
 | `gh` (tool) | develop, release | required | pull requests and issues and registry clones |
-| `bulwark` (tool) | develop | optional | the static security scan (just q-bulwark): rules, osv, gitleaks |
-| `ommascan-ci` (tool) | ci | optional | the static scan of .github/workflows/scan.yml, on a GitHub-hosted runner |
 | `tmux` (tool) | develop | optional | hosts the Claude Code sessions (just cc-1) |
 | `claude` (tool) | develop | optional | Claude Code is the agent that works in this repo |
 | `crates.io,static.crates.io,github.com` (network) | develop, test, ci, release | required | the first build fetches crates and the advisory db; releases push a tag |

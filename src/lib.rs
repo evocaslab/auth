@@ -1,7 +1,7 @@
 //! `auth`: evocaslab auth primitives, framework- and storage-agnostic.
 //!
-//! The building blocks of a web login with mandatory two-factor, each with the practices of HQ
-//! `practices/auth-and-security.md` built in and asserted by `tests/practices.rs`:
+//! The building blocks of a web login with mandatory two-factor. The security practice of each is
+//! built in and asserted by `tests/practices.rs`:
 //!
 //! | Module | What | Practice |
 //! | --- | --- | --- |

@@ -7,8 +7,14 @@ security advisory), not in a public issue. Say which version or commit you used 
 
 ## Known advisories in the dependency tree
 
-`cargo deny --all-features check` (part of `just q-check`) and `just q-bulwark` scan `Cargo.lock`. No advisory is
-ignored: `deny.toml` has an empty `ignore` list, and a new one is added only with its reason and a row here.
+`cargo deny --all-features check` (part of `just q-check`) scans `Cargo.lock`. An advisory is ignored in `deny.toml`
+only with its reason and a row here. Both rows below come in with the optional `oidc` feature alone, through
+`openidconnect` 4, and neither has a release to upgrade to.
+
+| Advisory | Crate | Why it stays |
+| --- | --- | --- |
+| RUSTSEC-2023-0071 (GHSA-c38w-74pg-36hr): Marvin timing attack, medium | `rsa` 0.9 | The attack targets private-key operations. This library only verifies RS256 ID-token signatures with the provider's public key; it holds and uses no RSA private key. If your app uses `openidconnect` itself to sign with an RSA key, the advisory applies to that use. |
+| RUSTSEC-2026-0543: unmaintained, no vulnerability | `chrono` | `openidconnect`'s public API takes `chrono` times; the library makes two timestamp conversions. |
 
 The `webauthn` feature requires `serde_json` 1.0.157 or later (RUSTSEC-2026-0649, -0650, -0659). It was taken inside
 the 7-day cooldown on 2026-12-08, as an urgent fix.

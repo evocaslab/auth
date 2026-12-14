@@ -1516,3 +1516,69 @@ mod mail_content {
         }
     }
 }
+
+/// What a client sent, and what the app loaded to check it, never shows up in a `{:?}` log line.
+mod debug_redaction {
+    use auth::email_link::{Purpose, Received};
+    use auth::password::{Hasher, Params};
+    use auth::step_up::{Credentials, Proof};
+
+    const SECRET: &str = "s3cr3t-value-a";
+    const OTHER: &str = "s3cr3t-value-b";
+
+    fn assert_hidden(shown: &str) {
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains(OTHER), "{shown}");
+    }
+
+    #[test]
+    fn a_step_up_proof_hides_what_was_typed() {
+        for proof in [Proof::Password(SECRET), Proof::Totp(SECRET)] {
+            assert_hidden(&format!("{proof:?}"));
+        }
+    }
+
+    #[test]
+    fn step_up_credentials_hide_the_stored_hash() {
+        let hasher = Hasher::new(Params::cheap()).expect("hasher");
+        let who = Credentials {
+            hasher: &hasher,
+            password_hash: Some(SECRET),
+            totp: None,
+            totp_last_step: Some(7),
+        };
+        let shown = format!("{who:?}");
+        assert_hidden(&shown);
+        assert!(shown.contains("totp_last_step: Some(7)"), "{shown}");
+    }
+
+    #[test]
+    fn an_email_link_reply_hides_token_code_and_binding() {
+        let link = Received::Link {
+            purpose: Purpose::SignIn,
+            token: SECRET,
+            binding: Some(OTHER),
+        };
+        let code = Received::Code {
+            purpose: Purpose::SignIn,
+            binding: Some(OTHER),
+            code: SECRET,
+        };
+        for received in [link, code] {
+            let shown = format!("{received:?}");
+            assert_hidden(&shown);
+            assert!(shown.contains("SignIn"), "{shown}");
+        }
+    }
+
+    #[cfg(feature = "oidc")]
+    #[test]
+    fn an_oidc_callback_hides_the_authorization_code() {
+        let callback = auth::oidc::Callback {
+            code: SECRET.to_owned(),
+            state: "st".to_owned(),
+            iss: None,
+        };
+        assert_hidden(&format!("{callback:?}"));
+    }
+}

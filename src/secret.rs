@@ -152,7 +152,7 @@ impl Key {
     }
 
     /// The subkey for one purpose: `HMAC-SHA-256(master, label)`. Use a versioned label naming the app and the
-    /// use, e.g. `"teleporto:totp-secret:v1"`.
+    /// use, e.g. `"my-app:totp-secret:v1"`.
     #[must_use]
     pub fn subkey(&self, label: &str) -> Subkey {
         let mut sub = hmac::<Sha256>(&self.bytes, label.as_bytes());

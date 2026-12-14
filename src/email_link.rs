@@ -246,8 +246,9 @@ pub fn issue(purpose: Purpose, now: OffsetDateTime) -> Issued {
     }
 }
 
-/// What a client sent back, as the app's route received it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a client sent back, as the app's route received it. `Debug` shows the kind and the purpose
+/// only: the token, the code and the binding cookie are secrets.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Received<'a> {
     /// The `POST` from the confirm page: the token from the fragment and, for a sign-in, the
     /// binding cookie if the browser has one.
@@ -268,6 +269,18 @@ pub enum Received<'a> {
         /// The typed code; spaces and `-` are ignored.
         code: &'a str,
     },
+}
+
+impl std::fmt::Debug for Received<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Link { .. } => "Link",
+            Self::Code { .. } => "Code",
+        };
+        f.debug_struct(kind)
+            .field("purpose", &self.purpose())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Received<'_> {
