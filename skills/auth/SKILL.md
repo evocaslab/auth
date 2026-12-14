@@ -21,7 +21,7 @@ A crates.io version (from 0.10.0), or a git dependency pinned to a release tag, 
 
 ```toml
 [dependencies]
-auth = { version = "0.11.0", package = "evocaslab-auth", features = ["webauthn", "qr"] }
+auth = { version = "0.12.0", package = "evocaslab-auth", features = ["webauthn", "qr"] }
 # or: auth = { git = "https://github.com/evocaslab/auth", tag = "vX.Y.Z", package = "evocaslab-auth" }
 # Tags up to v0.5.1 name the package `auth`: drop the `package` key for them.
 ```

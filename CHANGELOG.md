@@ -6,6 +6,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14
+
 ### Added
 
 - `webauthn::CredentialStaging` and `webauthn::CeremonyStaging` (with `StateUpdate` and `NewCeremony`): the two store
