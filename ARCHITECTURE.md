@@ -96,7 +96,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
-| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs` |
+| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs`; `webauthn/staging.rs` holds `CredentialStaging` and `CeremonyStaging`, the two traits over an in-memory copy that records the writes |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
@@ -111,6 +111,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/webauthn_staging.rs` | feature `webauthn`: the staging stores record each write once and nothing else |
 | `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
 | `tests/oidc.rs` | feature `oidc`: a fake in-process issuer (own RSA or EC key, no network); one test per refused check |
 | `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |

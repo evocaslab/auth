@@ -4,8 +4,8 @@
 
 use auth::Error;
 use auth::webauthn::{
-    CeremonyStore, CredentialStore, MemoryStore, Passwordless, PasswordlessError, RelyingParty,
-    UserHandle, UserInfo,
+    CeremonyStaging, CeremonyStore, CredentialStaging, CredentialStore, MemoryStore, Passwordless,
+    PasswordlessError, RelyingParty, UserHandle, UserInfo,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -212,6 +212,89 @@ fn register_then_log_in() {
     let saved = stores.credentials.list(&user).unwrap();
     assert_eq!(saved[0].sign_count(), 1);
     assert_eq!(saved[0].last_used_at, Some(now()));
+}
+
+/// The way an app with an async database uses the staging stores: new ones per request, built from the rows it
+/// loaded, and only the recorded writes carried over.
+#[test]
+fn a_ceremony_through_the_staging_stores_records_every_write() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let none = CredentialStaging::default();
+    let mut begin = CeremonyStaging::default();
+    let options = rp()
+        .start_registration(&none, &mut begin, &info(&user))
+        .unwrap();
+    let [pending] = begin.added() else {
+        panic!("one ceremony, got {:?}", begin.added());
+    };
+
+    let mut credentials = CredentialStaging::default();
+    let mut finish = CeremonyStaging::new([(pending.key, pending.state.clone())]);
+    let registered = rp()
+        .finish_registration(
+            &mut credentials,
+            &mut finish,
+            &user,
+            key.register(&options, ORIGIN).as_bytes(),
+            "key",
+            now(),
+        )
+        .unwrap();
+    assert_eq!(finish.taken(), [pending.key]);
+    assert_eq!(credentials.inserted(), std::slice::from_ref(&registered));
+
+    let mut credentials = CredentialStaging::new(vec![registered.clone()]);
+    let mut begin = CeremonyStaging::default();
+    let options = rp()
+        .start_authentication(&credentials, &mut begin, &user)
+        .unwrap();
+    let [pending] = begin.added() else {
+        panic!("one ceremony, got {:?}", begin.added());
+    };
+
+    let mut finish = CeremonyStaging::new([(pending.key, pending.state.clone())]);
+    rp().finish_authentication(
+        &mut credentials,
+        &mut finish,
+        &user,
+        key.assert(&options, ORIGIN, 1, &user).as_bytes(),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(finish.taken(), [pending.key]);
+    let [update] = credentials.updated() else {
+        panic!("one update, got {:?}", credentials.updated());
+    };
+    assert_eq!(update.id, registered.id);
+    assert_eq!(update.previous, registered.state);
+    assert_ne!(update.state, registered.state);
+}
+
+/// The app has to delete the ceremony row also when the answer was refused.
+#[test]
+fn a_refused_answer_still_records_the_taken_ceremony() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut credentials = CredentialStaging::default();
+    let mut begin = CeremonyStaging::default();
+    let options = rp()
+        .start_registration(&credentials, &mut begin, &info(&user))
+        .unwrap();
+    let [pending] = begin.added() else {
+        panic!("one ceremony, got {:?}", begin.added());
+    };
+
+    let mut finish = CeremonyStaging::new([(pending.key, pending.state.clone())]);
+    let refused = rp().finish_registration(
+        &mut credentials,
+        &mut finish,
+        &user,
+        key.register(&options, "https://evil.example").as_bytes(),
+        "key",
+        now(),
+    );
+    assert!(is_webauthn_error(&refused), "{refused:?}");
+    assert_eq!(finish.taken(), [pending.key]);
+    assert_eq!(credentials.inserted(), []);
 }
 
 #[test]

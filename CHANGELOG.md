@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added
+
+- `webauthn::CredentialStaging` and `webauthn::CeremonyStaging` (with `StateUpdate` and `NewCeremony`): the two store
+  traits over an in-memory copy that records every write, for an app whose database calls are `async`. It loads the
+  user's rows, runs the ceremony, and applies the recorded writes in the same transaction. No new dependency or
+  feature.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added
