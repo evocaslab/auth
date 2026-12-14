@@ -270,6 +270,33 @@ fn a_ceremony_through_the_staging_stores_records_every_write() {
     assert_ne!(update.state, registered.state);
 }
 
+/// The app has to delete the ceremony row also when the answer was refused.
+#[test]
+fn a_refused_answer_still_records_the_taken_ceremony() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut credentials = CredentialStaging::default();
+    let mut begin = CeremonyStaging::default();
+    let options = rp()
+        .start_registration(&credentials, &mut begin, &info(&user))
+        .unwrap();
+    let [pending] = begin.added() else {
+        panic!("one ceremony, got {:?}", begin.added());
+    };
+
+    let mut finish = CeremonyStaging::new([(pending.key, pending.state.clone())]);
+    let refused = rp().finish_registration(
+        &mut credentials,
+        &mut finish,
+        &user,
+        key.register(&options, "https://evil.example").as_bytes(),
+        "key",
+        now(),
+    );
+    assert!(is_webauthn_error(&refused), "{refused:?}");
+    assert_eq!(finish.taken(), [pending.key]);
+    assert_eq!(credentials.inserted(), []);
+}
+
 #[test]
 fn several_credentials_per_user_and_the_second_excludes_the_first() {
     let (user, first, second) = (UserHandle::generate(), Key::new(1), Key::new(2));

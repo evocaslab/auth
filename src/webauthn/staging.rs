@@ -149,6 +149,10 @@ pub struct NewCeremony {
 /// [`Self::added`] and after it [`Self::taken`] **in the same transaction**. Each taken key must delete
 /// exactly one unexpired row (`DELETE ... RETURNING`); if it deletes none, fail the whole request (roll back):
 /// a parallel request already used the ceremony.
+///
+/// Apply the writes and commit **also when the ceremony returned an error**, then look at the result. A ceremony
+/// is taken before it is verified: an app that rolls back on `Err` keeps the row, and the same challenge can be
+/// answered again until it expires.
 #[derive(Debug, Default)]
 pub struct CeremonyStaging {
     pending: HashMap<[u8; 16], Vec<u8>>,
