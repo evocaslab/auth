@@ -6,6 +6,8 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
 ### Added
 
 - Module `key_ring`: envelope encryption for an app's own record layout. `KeyRing` holds rotatable key-encryption keys
