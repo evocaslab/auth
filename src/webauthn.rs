@@ -3,7 +3,9 @@
 //! A thin, storage-agnostic layer over [`webauthn_rs_core`] (chosen in `docs/decisions/`): the ceremonies
 //! speak the W3C JSON dictionaries a browser's `PublicKeyCredential.parseCreationOptionsFromJSON` /
 //! `parseRequestOptionsFromJSON` and `toJSON()` use, so the page needs no library. The crate owns no
-//! database: the app implements [`CredentialStore`] and [`CeremonyStore`] over its own tables.
+//! database: the app implements [`CredentialStore`] and [`CeremonyStore`] over its own tables. An app whose
+//! database calls are `async` runs each ceremony on [`CredentialStaging`] and [`CeremonyStaging`] instead and
+//! applies the recorded writes itself.
 //!
 //! - **Several credentials per user**, identified by a [`UserHandle`] (64 random bytes the app keeps
 //!   per user, never the e-mail or the row id). Registration excludes the user's existing credentials,
@@ -44,7 +46,10 @@
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
 //! `examples/second_factor.rs`.
 
+mod staging;
 mod stored;
+
+pub use staging::{CeremonyStaging, CredentialStaging, NewCeremony, StateUpdate};
 
 use std::collections::HashMap;
 use std::fmt::Display;
