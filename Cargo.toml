@@ -1,5 +1,5 @@
 [package]
-# The registry name carries the umbrella prefix; `[lib] name` keeps `use auth::...` (HQ practices/naming-and-rebrand.md).
+# The registry name carries the umbrella prefix; `[lib] name` keeps `use auth::...`.
 name = "evocaslab-auth"
 version = "0.10.0"
 edition = "2024"

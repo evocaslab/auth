@@ -1,13 +1,12 @@
 # Incidents
 
 Post-incident notes. An incident is user-visible downtime, lost or wrong messages, lost data, or anything that
-needed manual repair. Fix first, then write the note while it is fresh. Reasoning:
-[HQ observability-and-incidents](https://github.com/evocaslab/hq/blob/main/practices/observability-and-incidents.md).
+needed manual repair. Fix first, then write the note while it is fresh.
 
 - **One file per incident:** `docs/incidents/I-YYMMDD-<slug>.md` (for example `I-261025-bot-silent.md`).
 - Blameless: describe the system and the signals available at the time, never "the agent should have".
-- Every follow-up becomes a backlog item at once (`docs/backlog/`), and the note links it; a note without follow-ups
-  says why. A near miss deserves a two-line note too.
+- Every follow-up becomes a tracked task at once, and the note names it; a note without follow-ups says why. A near
+  miss deserves a two-line note too.
 
 Template:
 
@@ -21,5 +20,5 @@ Template:
 ## Fix
 ## What worked / what did not
 ## Follow-ups
-- B-YYMMDD-<slug>
+- <task or issue>
 ```

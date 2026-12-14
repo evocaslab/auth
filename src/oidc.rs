@@ -236,7 +236,8 @@ impl PendingLogins {
 }
 
 /// The query of the redirect back to the app (`code`, `state`, and `iss` when the provider sends it).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` hides the code.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Callback {
     /// The authorization code.
     pub code: String,
@@ -244,6 +245,15 @@ pub struct Callback {
     pub state: String,
     /// The `iss` parameter of RFC 9207, when present.
     pub iss: Option<String>,
+}
+
+impl fmt::Debug for Callback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Callback")
+            .field("state", &self.state)
+            .field("iss", &self.iss)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A verified provider sign-in.

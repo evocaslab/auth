@@ -6,6 +6,13 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Security
+
+- `Debug` no longer prints secrets in `step_up::Proof` (the typed password or TOTP code), `step_up::Credentials` (the
+  stored password hash), `email_link::Received` (token, sign-in code, binding cookie) and `oidc::Callback` (the
+  authorization code). Up to 0.10.0 an app that logged one of these with `{:?}` wrote the secret to its log: search
+  the logs, or upgrade before adding such a line.
+
 ## [0.10.0] - 2026-12-14
 
 ### Added
