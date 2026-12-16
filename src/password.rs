@@ -409,9 +409,12 @@ mod tests {
     #[test]
     fn round_trip() {
         let hasher = Hasher::new(Params::cheap()).unwrap();
-        let phc = hasher.hash("correct horse battery").unwrap();
-        assert!(hasher.verify("correct horse battery", &phc));
-        assert!(!hasher.verify("correct horse batterx", &phc));
-        assert!(!hasher.verify("correct horse battery", "not a phc string"));
+        // Random per run: no fixed password sits in the source.
+        let password = crate::random::hex(&crate::random::bytes::<16>());
+        let wrong = format!("{password}x");
+        let phc = hasher.hash(&password).unwrap();
+        assert!(hasher.verify(&password, &phc));
+        assert!(!hasher.verify(&wrong, &phc));
+        assert!(!hasher.verify(&password, "not a phc string"));
     }
 }
