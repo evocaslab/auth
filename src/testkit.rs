@@ -39,8 +39,16 @@ impl Clients {
 /// Wrong codes sent to one pending sign-in before the suite starts another.
 const CODES_PER_PENDING: usize = 4;
 
-/// A password no account has.
-const WRONG: &str = "not the password, at all";
+/// A password no account has: random for each run, so no fixed secret sits in the source.
+fn wrong() -> &'static str {
+    static WRONG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WRONG.get_or_init(|| {
+        format!(
+            "wrong-{}",
+            crate::random::hex(&crate::random::bytes::<16>())
+        )
+    })
+}
 
 /// A login and its password.
 #[derive(Clone, Debug)]
@@ -302,8 +310,8 @@ fn wrong_cases(accounts: &Accounts) -> [(&'static str, String, String); 4] {
     let unknown = format!("nobody-{known}");
     let long = "x".repeat(10_000);
     [
-        ("wrong password", known.clone(), WRONG.to_owned()),
-        ("unknown login", unknown.clone(), WRONG.to_owned()),
+        ("wrong password", known.clone(), wrong().to_owned()),
+        ("unknown login", unknown.clone(), wrong().to_owned()),
         ("over-long password, known login", known, long.clone()),
         ("over-long password, unknown login", unknown, long),
     ]
@@ -320,7 +328,7 @@ fn burst<A: App>(
     let mut last = None;
     for _ in 0..times {
         let client = one.map_or_else(|| clients.next(), str::to_owned);
-        last = Some(app.sign_in(login, WRONG, &client));
+        last = Some(app.sign_in(login, wrong(), &client));
     }
     last
 }
@@ -458,7 +466,7 @@ fn same_cost<A: App>(
             for turn in 0..locked.len() {
                 let i = (round + turn) % locked.len();
                 let (login, client) = &locked[i];
-                times[i].push(timed(&mut app, login, WRONG, client));
+                times[i].push(timed(&mut app, login, wrong(), client));
             }
         }
     });
@@ -489,7 +497,7 @@ fn password_throttle<A: App>(
             clients,
         );
         // One more, so that an app limiting at exactly `lock_probes` is past its limit for both.
-        let wrong = app.sign_in(&user.login, WRONG, &them);
+        let wrong = app.sign_in(&user.login, wrong(), &them);
         let right = app.sign_in(&user.login, &user.password, &them);
         report.require(
             right.outcome == Outcome::Refused,
