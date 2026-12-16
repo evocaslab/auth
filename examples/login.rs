@@ -1,9 +1,11 @@
 //! Password, TOTP and recovery code round trip. Run: `cargo run --example login`.
 fn main() -> auth::Result<()> {
+    // A password comes from the person signing in, never from the source: this stand-in is random on every run.
+    let password = auth::recovery::Codes::generate().codes().join("-");
     let hasher = auth::password::Hasher::new(auth::password::Params::default())?;
-    auth::password::Policy::default().check("correct horse battery", "ali")?;
-    let phc = hasher.hash("correct horse battery")?;
-    println!("hash ok: {}", hasher.verify("correct horse battery", &phc));
+    auth::password::Policy::default().check(&password, "ali")?;
+    let phc = hasher.hash(&password)?;
+    println!("hash ok: {}", hasher.verify(&password, &phc));
 
     // The enrolment URL holds the TOTP secret, and a code or a recovery code lets its bearer in: show them to
     // their owner only, never print or log them. This example prints just facts about them.
