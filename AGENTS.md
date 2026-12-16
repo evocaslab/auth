@@ -112,8 +112,8 @@ slow test; fix the test or file a backlog item.
 - `just q-integrity`: flag a branch diff that weakens a gate unless a commit has a `Gate-change:` line.
 - `just q-secrets`: gitleaks over the whole history (the commit hook scans staged changes); a real hit is
   rotated, never allowlisted.
-- `just q-bulwark`: the bulwark static scan with the public preset (rules, osv, gitleaks history); needs `bulwark` on
-  PATH and `BULWARK_RULES`. Known findings and why they stay: [SECURITY.md](SECURITY.md).
+- `just q-ommascan`: the ommascan static scan with the public preset (rules, osv, gitleaks history); needs `ommascan` on
+  PATH and `OMMASCAN_RULES`. Known findings and why they stay: [SECURITY.md](SECURITY.md).
 - `just git-cleanup`: delete agent branches already merged into `origin/main`.
 - `just setup-all`: set up a machine (just + completion, uv environment + git hooks, repo shortcut), then
   `just setup-check` (read-only report). `just setup-upgrade`: uv, uv tools, hook revisions.
