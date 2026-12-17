@@ -1,7 +1,7 @@
 # The root justfile only imports modules: one module per area in just/<module>.just.
 # `just` lists every recipe with its one-line description.
 
-# quality.just: the gate (q-check) and the security scans (q-secrets: gitleaks; q-bulwark: the bulwark static scan).
+# quality.just: the gate (q-check) and the security scans (q-secrets: gitleaks; q-ommascan: the ommascan static scan).
 import 'just/quality.just'
 import 'just/git.just'
 import 'just/docs.just'
