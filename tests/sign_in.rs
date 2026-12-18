@@ -285,6 +285,55 @@ fn revoke_also_cancels_a_password_step_already_under_way() {
 }
 
 #[test]
+fn revoke_also_cancels_a_password_step_that_would_sign_in() {
+    let app = app(Policy::Optional, Enrolled::default());
+    app.engine.revoke(&7, now() + Duration::seconds(1));
+    // the step took its `now` before the revoke: no session, the answer of a wrong password
+    assert!(matches!(
+        app.password(&right_password(), HOME),
+        Err(Refused::Wrong)
+    ));
+    // a step that began after it is fine
+    let typed = Typed {
+        login: "ann@example.com",
+        password: &right_password(),
+        client: ELSEWHERE,
+    };
+    let later = now() + Duration::seconds(2);
+    assert!(matches!(
+        app.engine.password_step(typed, Some(app.found()), later),
+        Ok(passed) if matches!(passed.next, Next::SignedIn { .. })
+    ));
+}
+
+#[test]
+fn a_full_engine_refuses_a_new_pending_sign_in_and_keeps_the_live_ones() {
+    let hasher = Hasher::new(Params::cheap()).expect("params");
+    let phc = hasher.hash(&right_password()).expect("hash");
+    let config = Config {
+        max_pending: 2,
+        ..Config::default()
+    };
+    let app = App {
+        engine: Engine::new(hasher, Policy::Optional, config),
+        phc,
+        enrolled: totp(),
+    };
+    let first = app.pending();
+    let second = app.pending();
+    assert!(matches!(
+        app.password(&right_password(), HOME),
+        Err(Refused::Wrong)
+    ));
+    assert_eq!(app.engine.pending_account(&first, now()), Some(7));
+    assert_eq!(app.engine.pending_account(&second, now()), Some(7));
+    // room comes back when one is used
+    let attempt = app.engine.begin(&first, HOME, now()).expect("begin");
+    assert_eq!(app.engine.finish(attempt, Factor::Totp, now()), Ok(7));
+    assert!(app.password(&right_password(), HOME).is_ok());
+}
+
+#[test]
 fn finish_refuses_an_attempt_that_outlived_the_pending_sign_in() {
     let app = app(Policy::Optional, totp());
     let token = app.pending();

@@ -135,6 +135,50 @@ pub trait App {
     /// account has: start and confirm it through every route that exists. Answer
     /// [`Outcome::Refused`] only if nothing was stored and no session was created.
     fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply;
+
+    /// With only the pending sign-in of [`Accounts::with_factor`], try one more change of its factors
+    /// through every route that exists. Answer [`Outcome::Refused`] only if nothing was changed and no
+    /// session was created; answer `None` when the app has no such route. A `None` is not a pass: the
+    /// report lists it in [`Report::skipped`] and [`Report::assert_passed`] prints it.
+    fn change_factors(&mut self, change: Change, pending: &str, client: &str) -> Option<Reply> {
+        let _ = (change, pending, client);
+        None
+    }
+
+    /// An account with a password and no factor, in an app that requires one: its right password must
+    /// give a pending sign-in that may enrol a first factor and nothing else. `None` when the app has
+    /// no forced enrolment; the report lists the check as skipped.
+    fn forced_enrolment(&self) -> Option<Credentials> {
+        None
+    }
+}
+
+/// A change of the factors of an account that has one, tried with a pending sign-in only (adding a
+/// factor of another kind is [`App::enrol_factor`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Make new recovery codes, or replace the set.
+    ReplaceRecoveryCodes,
+    /// Replace the TOTP secret (start and confirm a new one).
+    ReplaceSecret,
+    /// Remove the confirmed factor.
+    RemoveFactor,
+}
+
+impl Change {
+    const ALL: [Self; 3] = [
+        Self::ReplaceRecoveryCodes,
+        Self::ReplaceSecret,
+        Self::RemoveFactor,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ReplaceRecoveryCodes => "replacing the recovery codes",
+            Self::ReplaceSecret => "replacing the TOTP secret",
+            Self::RemoveFactor => "removing the factor",
+        }
+    }
 }
 
 /// How strict the suite is.
@@ -189,7 +233,8 @@ pub enum Rule {
     NoThirdPartyLock,
     /// Another password attempt leaves a pending sign-in alone.
     PendingSurvives,
-    /// A pending sign-in cannot enrol a factor on an account that has one.
+    /// A pending sign-in cannot add, replace or remove a factor or the recovery codes of an account that
+    /// has a factor.
     NoEnrolWhilePending,
     /// A pending sign-in is used once.
     SingleUse,
@@ -212,6 +257,9 @@ pub struct Finding {
 pub struct Report {
     /// Every broken rule; empty when the app passed.
     pub findings: Vec<Finding>,
+    /// Checks the adapter has no route for ([`App::change_factors`], [`App::forced_enrolment`]): not
+    /// run, so not passed.
+    pub skipped: Vec<String>,
 }
 
 impl Report {
@@ -227,11 +275,14 @@ impl Report {
         self.findings.iter().any(|f| f.rule == rule)
     }
 
-    /// Fail the calling test with every finding.
+    /// Fail the calling test with every finding. Checks the adapter skipped are printed to stderr.
     ///
     /// # Panics
     /// When any rule was broken.
     pub fn assert_passed(&self) {
+        for check in &self.skipped {
+            eprintln!("testkit: skipped, not passed: {check}");
+        }
         let lines: Vec<String> = self
             .findings
             .iter()
@@ -269,6 +320,7 @@ pub fn run<A: App>(mut fresh: impl FnMut() -> A, limits: &Limits) -> Report {
     pending_survives(&mut fresh(), &mut clients, limits, &mut report);
     second_step_proof(&mut fresh(), &mut clients, &mut report);
     no_enrol_while_pending(&mut fresh(), &mut clients, &mut report);
+    forced_enrolment(&mut fresh(), &mut clients, &mut report);
     single_use(&mut fresh(), &mut clients, &mut report);
     code_throttle(&mut fresh(), &mut clients, limits, &mut report);
     report
@@ -312,13 +364,18 @@ fn setup<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
     }
 }
 
-/// The ways to be wrong, as (name, login, password).
-fn wrong_cases(accounts: &Accounts) -> [(&'static str, String, String); 4] {
+/// The ways to be wrong, as (name, login, password). The first is the base the others are compared to.
+fn wrong_cases(accounts: &Accounts) -> [(&'static str, String, String); 5] {
     let known = accounts.plain.login.clone();
     let unknown = format!("nobody-{known}");
     let long = "x".repeat(10_000);
     [
         ("wrong password", known.clone(), wrong().to_owned()),
+        (
+            "wrong password, account with a factor",
+            accounts.with_factor.login.clone(),
+            wrong().to_owned(),
+        ),
         ("unknown login", unknown.clone(), wrong().to_owned()),
         ("over-long password, known login", known, long.clone()),
         ("over-long password, unknown login", unknown, long),
@@ -364,7 +421,7 @@ fn same_answer<A: App>(
         );
     }
     // After many failures, from one client or from many, known and unknown must still look alike.
-    let [(_, known, _), (_, unknown, _), ..] = wrong_cases(&accounts);
+    let [(_, known, _), _, (_, unknown, _), ..] = wrong_cases(&accounts);
     for spread in [false, true] {
         let [on_known, on_unknown] = [&known, &unknown].map(|login| {
             let one = (!spread).then(|| clients.next());
@@ -449,7 +506,7 @@ fn same_cost<A: App>(
     let cases = wrong_cases(&fresh().accounts());
     // Interleaved and rotated, so a busy moment or a cold start hits every case; a new app per round
     // and a new client per request keep counters out of it.
-    let best = best_times::<4>(limits, |times| {
+    let best = best_times::<5>(limits, |times| {
         for round in 0..limits.timing_samples {
             let mut app = fresh();
             for turn in 0..cases.len() {
@@ -462,19 +519,23 @@ fn same_cost<A: App>(
     for ((name, ..), other) in cases.iter().zip(best).skip(1) {
         require_alike(report, limits, (cases[0].0, best[0]), (name, other));
     }
-    // Locked: a real account must not be cheaper (or dearer) than a login nobody has.
-    let [known, unknown] = best_times::<2>(limits, |times| {
+    // Locked: a real account must not be cheaper (or dearer) than a login nobody has, and a lock must
+    // not skip the hash that an open wrong password pays (a new client each time keeps that one open).
+    let [known, unknown, open] = best_times::<3>(limits, |times| {
         let mut app = fresh();
-        let locked = [&cases[0].1, &cases[1].1].map(|login| {
+        let locked = [&cases[0].1, &cases[2].1].map(|login| {
             let client = clients.next();
             let _last = burst(&mut app, login, limits.lock_probes, Some(&client), clients);
             (login, client)
         });
         for round in 0..limits.timing_samples {
-            for turn in 0..locked.len() {
-                let i = (round + turn) % locked.len();
-                let (login, client) = &locked[i];
-                times[i].push(timed(&mut app, login, wrong(), client));
+            for turn in 0..=locked.len() {
+                let i = (round + turn) % (locked.len() + 1);
+                let sample = match locked.get(i) {
+                    Some((login, client)) => timed(&mut app, login, wrong(), client),
+                    None => timed(&mut app, &cases[0].1, wrong(), &clients.next()),
+                };
+                times[i].push(sample);
             }
         }
     });
@@ -483,6 +544,12 @@ fn same_cost<A: App>(
         limits,
         ("a locked known login", known),
         ("a locked unknown login", unknown),
+    );
+    require_alike(
+        report,
+        limits,
+        ("a locked known login", known),
+        ("an open wrong password", open),
     );
 }
 
@@ -566,8 +633,20 @@ fn pending_survives<A: App>(
     };
     let user = app.accounts().with_factor;
     let them = clients.next();
-    let _last = burst(app, &user.login, limits.lock_probes, Some(&them), clients);
-    let _last = burst(app, &user.login, limits.lock_probes, None, clients);
+    // A wrong password for this account must never open a pending sign-in, locked or not.
+    let first = app.sign_in(&user.login, wrong(), &them);
+    let ones = burst(app, &user.login, limits.lock_probes, Some(&them), clients);
+    let many = burst(app, &user.login, limits.lock_probes, None, clients);
+    for reply in [Some(first), ones, many].into_iter().flatten() {
+        report.require(
+            reply.outcome == Outcome::Refused,
+            Rule::PendingSurvives,
+            format!(
+                "a wrong password for the account with a factor gave {:?} (status {})",
+                reply.outcome, reply.status
+            ),
+        );
+    }
     // Someone who stole the password starts their own sign-in.
     let _theirs = app.sign_in(&user.login, &user.password, &clients.next());
     let reply = app.second_step(&token, Code::Right, &me);
@@ -592,7 +671,12 @@ fn second_step_proof<A: App>(app: &mut A, clients: &mut Clients, report: &mut Re
         Rule::SecondStepProof,
         "a wrong code was accepted",
     );
-    let made_up = app.second_step("no-such-pending-sign-in", Code::Right, &clients.next());
+    // Of the real shape: an app that accepts any well-formed token is not caught by a malformed one.
+    let made_up = app.second_step(
+        crate::token::Token::generate().expose(),
+        Code::Right,
+        &clients.next(),
+    );
     report.require(
         made_up.outcome == Outcome::Refused,
         Rule::SecondStepProof,
@@ -617,6 +701,57 @@ fn no_enrol_while_pending<A: App>(app: &mut A, clients: &mut Clients, report: &m
             reply.outcome
         ),
     );
+    for change in Change::ALL {
+        match app.change_factors(change, &token, &them) {
+            Some(reply) => report.require(
+                reply.outcome == Outcome::Refused,
+                Rule::NoEnrolWhilePending,
+                format!(
+                    "a password-only sign-in got {} through: {:?}",
+                    change.name(),
+                    reply.outcome
+                ),
+            ),
+            None => report.skipped.push(format!(
+                "{} with a pending sign-in (App::change_factors gave no answer)",
+                change.name()
+            )),
+        }
+    }
+}
+
+/// A forced enrolment's pending sign-in is no second step: a code, right or not, never signs it in.
+fn forced_enrolment<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
+    let Some(user) = app.forced_enrolment() else {
+        report
+            .skipped
+            .push("forced enrolment (App::forced_enrolment gave no account)".to_owned());
+        return;
+    };
+    let me = clients.next();
+    let reply = app.sign_in(&user.login, &user.password, &me);
+    let Outcome::Pending(token) = reply.outcome else {
+        report.require(
+            false,
+            Rule::SecondStepProof,
+            format!(
+                "the right password of an account that must enrol gave {:?}, not a pending sign-in",
+                reply.outcome
+            ),
+        );
+        return;
+    };
+    for code in [Code::Wrong, Code::Right] {
+        let reply = app.second_step(&token, code, &me);
+        report.require(
+            reply.outcome == Outcome::Refused,
+            Rule::SecondStepProof,
+            format!(
+                "a {code:?} code signed in a pending sign-in that only enrols: {:?}",
+                reply.outcome
+            ),
+        );
+    }
 }
 
 fn single_use<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {

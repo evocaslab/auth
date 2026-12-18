@@ -9,8 +9,11 @@ use auth::second_factor::{Account, Enrolled, Factor, Policy};
 use auth::sign_in::{
     Config, Engine, Found, Next, Refused, SessionState, Typed, may_change_factors,
 };
-use auth::testkit::{Accounts, App, Code, Credentials, Limits, Outcome, Reply, Rule, run};
-use time::OffsetDateTime;
+use auth::testkit::{Accounts, App, Change, Code, Credentials, Limits, Outcome, Reply, Rule, run};
+use auth::token::Token;
+use time::{Duration as TimeDuration, OffsetDateTime};
+
+const FORCED: &str = "eve@example.com";
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -47,11 +50,28 @@ enum Hole {
     Unlimited,
     /// Everything is refused: a broken adapter must not pass.
     Dead,
+    /// A wrong password for the account with a factor opens a pending sign-in.
+    WrongOpensPending,
+    /// A pending sign-in may replace the recovery codes.
+    ReplacesCodes,
+    /// A pending sign-in may replace the TOTP secret.
+    ReplacesSecret,
+    /// A pending sign-in may remove the factor.
+    RemovesFactor,
+    /// Any token of the right shape signs in with a right code.
+    AnyWellFormed,
+    /// The pending sign-in of a forced enrolment signs in with a code.
+    EnrolSignsIn,
+    /// A locked client is refused before any hash is made.
+    LockedSkipsHash,
 }
 
 struct Server {
     hole: Hole,
     engine: Engine<u64>,
+    /// The engine of the account that must enrol, and its pending tokens.
+    forcing: Engine<u64>,
+    enrol_tokens: Vec<String>,
     phc: String,
     /// Wrong passwords per client.
     failures: HashMap<String, usize>,
@@ -100,8 +120,18 @@ fn server(hole: Hole, params: Params) -> Server {
         config.password_attempts = usize::MAX;
         config.client_attempts = usize::MAX;
     }
+    let required = Policy::Required {
+        since: OffsetDateTime::UNIX_EPOCH,
+        grace: TimeDuration::ZERO,
+    };
     Server {
         hole,
+        forcing: Engine::new(
+            Hasher::new(params).expect("params"),
+            required,
+            Config::default(),
+        ),
+        enrol_tokens: Vec::new(),
         engine: Engine::new(hasher, Policy::Optional, config),
         phc,
         failures: HashMap::new(),
@@ -125,6 +155,15 @@ impl App for Server {
     }
 
     fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+        if login == FORCED && self.hole != Hole::Dead {
+            return self.forced_sign_in(password, client);
+        }
+        if self.hole == Hole::WrongOpensPending
+            && login == "ann@example.com"
+            && password != PASSWORD
+        {
+            return reply(200, "code?", Outcome::Pending(self.newest.clone()));
+        }
         let enrolled = match login {
             "pat@example.com" => Some((1, false)),
             "ann@example.com" => Some((2, true)),
@@ -133,6 +172,9 @@ impl App for Server {
         match (self.hole, enrolled) {
             (Hole::TellsUnknown, None) => return reply(401, "no such account", Outcome::Refused),
             (Hole::Dead, _) | (Hole::SkipsHash, None) => return refused(),
+            (Hole::LockedSkipsHash, _) if self.failures.get(client) >= Some(&5) => {
+                return refused();
+            }
             (Hole::AccountLock, Some(_))
                 if self.failures.values().map(|n| (*n).min(5)).sum::<usize>() >= 10 =>
             {
@@ -191,6 +233,16 @@ impl App for Server {
     }
 
     fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+        if self.enrol_tokens.iter().any(|t| t == pending) {
+            return self.enrol_second_step(pending, client);
+        }
+        if self.hole == Hole::AnyWellFormed
+            && code == Code::Right
+            && pending != self.newest
+            && Token::parse(pending).is_some()
+        {
+            return signed_in();
+        }
         if self.hole == Hole::OnePending && pending != self.newest {
             return refused();
         }
@@ -209,18 +261,80 @@ impl App for Server {
     }
 
     fn enrol_factor(&mut self, pending: &str, _client: &str) -> Reply {
+        self.change(pending, self.hole == Hole::EnrolsWhilePending)
+    }
+
+    fn change_factors(&mut self, change: Change, pending: &str, _client: &str) -> Option<Reply> {
+        let hole = matches!(
+            (self.hole, change),
+            (Hole::ReplacesCodes, Change::ReplaceRecoveryCodes)
+                | (Hole::ReplacesSecret, Change::ReplaceSecret)
+                | (Hole::RemovesFactor, Change::RemoveFactor)
+        );
+        Some(self.change(pending, hole))
+    }
+
+    fn forced_enrolment(&self) -> Option<Credentials> {
+        Some(Credentials {
+            login: FORCED.to_owned(),
+            password: PASSWORD.to_owned(),
+        })
+    }
+}
+
+impl Server {
+    /// A change of the factors of the account that has one: the engine's rule, unless the hole is open.
+    fn change(&self, pending: &str, hole: bool) -> Reply {
         let has_totp = Enrolled {
             totp: true,
             ..Enrolled::default()
         };
         let known = self.engine.pending_account(pending, now()).is_some();
-        if known
-            && (self.hole == Hole::EnrolsWhilePending
-                || may_change_factors(SessionState::Pending, &has_totp))
-        {
+        if known && (hole || may_change_factors(SessionState::Pending, &has_totp)) {
             return signed_in();
         }
         refused()
+    }
+
+    /// The account that must enrol: its own engine, its own tokens.
+    fn forced_sign_in(&mut self, password: &str, client: &str) -> Reply {
+        let found = Found {
+            id: 3,
+            password_hash: Some(&self.phc),
+            account: Account {
+                created_at: now(),
+                enrolled: Enrolled::default(),
+            },
+        };
+        let typed = Typed {
+            login: FORCED,
+            password,
+            client,
+        };
+        match self.forcing.password_step(typed, Some(found), now()) {
+            Ok(passed) => match passed.next {
+                Next::Enrol { pending } => {
+                    self.enrol_tokens.push(pending.to_string());
+                    reply(200, "enrol?", Outcome::Pending(pending.to_string()))
+                }
+                Next::SignedIn { .. } | Next::SecondFactor { .. } => signed_in(),
+            },
+            Err(_) => refused(),
+        }
+    }
+
+    /// A code on an enrolment's pending sign-in: the engine does not take it as a second step.
+    fn enrol_second_step(&mut self, pending: &str, client: &str) -> Reply {
+        if self.hole == Hole::EnrolSignsIn {
+            return signed_in();
+        }
+        let Ok(attempt) = self.forcing.begin(pending, client, now()) else {
+            return refused();
+        };
+        match self.forcing.finish(attempt, Factor::Totp, now()) {
+            Ok(_) => signed_in(),
+            Err(_) => refused(),
+        }
     }
 }
 
@@ -255,6 +369,13 @@ fn every_hole_is_found() {
         (Hole::FactorUncounted, Rule::PasswordThrottle),
         (Hole::FewPending, Rule::CodeThrottle),
         (Hole::Dead, Rule::Setup),
+        (Hole::WrongOpensPending, Rule::SameAnswer),
+        (Hole::WrongOpensPending, Rule::PendingSurvives),
+        (Hole::ReplacesCodes, Rule::NoEnrolWhilePending),
+        (Hole::ReplacesSecret, Rule::NoEnrolWhilePending),
+        (Hole::RemovesFactor, Rule::NoEnrolWhilePending),
+        (Hole::AnyWellFormed, Rule::SecondStepProof),
+        (Hole::EnrolSignsIn, Rule::SecondStepProof),
     ] {
         let report = check(hole);
         assert!(report.broke(rule), "{rule:?} not found: {report:?}");
@@ -324,6 +445,73 @@ impl App for Slowed<'_> {
     fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply {
         self.app.enrol_factor(pending, client)
     }
+
+    fn change_factors(&mut self, change: Change, pending: &str, client: &str) -> Option<Reply> {
+        self.app.change_factors(change, pending, client)
+    }
+
+    fn forced_enrolment(&self) -> Option<Credentials> {
+        self.app.forced_enrolment()
+    }
+}
+
+/// An adapter with only the required methods, as written before the optional ones existed.
+struct Bare(Server);
+
+impl App for Bare {
+    fn accounts(&self) -> Accounts {
+        self.0.accounts()
+    }
+
+    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+        self.0.sign_in(login, password, client)
+    }
+
+    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+        self.0.second_step(pending, code, client)
+    }
+
+    fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply {
+        self.0.enrol_factor(pending, client)
+    }
+}
+
+#[test]
+fn a_probe_the_adapter_cannot_run_is_reported_as_skipped() {
+    let limits = Limits {
+        timing_samples: 0,
+        ..Limits::default()
+    };
+    let report = run(|| Bare(server(Hole::None, Params::cheap())), &limits);
+    assert!(report.passed(), "{report:?}");
+    // three changes of the factors and the forced enrolment
+    assert_eq!(report.skipped.len(), 4, "{:?}", report.skipped);
+    let full = check(Hole::None);
+    assert!(full.skipped.is_empty(), "{:?}", full.skipped);
+}
+
+#[test]
+fn a_locked_login_that_skips_the_hash_shows_in_the_timing() {
+    // Known and unknown logins are equally cheap while locked; an open wrong password is not.
+    let params = Params {
+        iterations: 2,
+        memory_kib: 1024,
+        ..Params::cheap()
+    };
+    let limits = Limits {
+        lock_probes: 6,
+        timing_samples: 5,
+        timing_floor: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let report = run(|| server(Hole::LockedSkipsHash, params), &limits);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == Rule::SameCost && f.detail.contains("open wrong password")),
+        "{report:?}"
+    );
 }
 
 fn timing_of(slow: &dyn Fn(&str, usize) -> bool) -> auth::testkit::Report {
