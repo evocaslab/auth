@@ -148,7 +148,6 @@ pub struct Passed<A> {
 }
 
 /// The state after a correct password.
-#[derive(Debug)]
 pub enum Next<A> {
     /// Create the full session.
     SignedIn {
@@ -169,6 +168,24 @@ pub enum Next<A> {
         /// The pending sign-in's token; it may enrol a first factor and nothing else.
         pending: Zeroizing<String>,
     },
+}
+
+impl<A: std::fmt::Debug> std::fmt::Debug for Next<A> {
+    /// The pending sign-in's token is a bearer secret: it is never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignedIn { account, enrol_by } => f
+                .debug_struct("SignedIn")
+                .field("account", account)
+                .field("enrol_by", enrol_by)
+                .finish(),
+            Self::SecondFactor { factors, .. } => f
+                .debug_struct("SecondFactor")
+                .field("factors", factors)
+                .finish_non_exhaustive(),
+            Self::Enrol { .. } => f.debug_struct("Enrol").finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Why a step was refused. Show one message per variant and nothing finer.
@@ -515,5 +532,35 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         let mut state = self.state();
         state.pending.retain(|_, p| p.account != *account);
         state.revoked.insert(account.clone(), now);
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn debug_of_next_hides_the_pending_token() {
+        let secret = "pending-token-made-up-for-the-test";
+        let second: Next<u8> = Next::SecondFactor {
+            pending: Zeroizing::new(secret.to_owned()),
+            factors: Vec::new(),
+        };
+        let enrol: Next<u8> = Next::Enrol {
+            pending: Zeroizing::new(secret.to_owned()),
+        };
+        let passed = Passed {
+            rehash: false,
+            next: Next::<u8>::Enrol {
+                pending: Zeroizing::new(secret.to_owned()),
+            },
+        };
+        for shown in [
+            format!("{second:?}"),
+            format!("{enrol:?}"),
+            format!("{passed:?}"),
+        ] {
+            assert!(!shown.contains(secret), "token printed: {shown}");
+        }
     }
 }
