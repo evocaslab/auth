@@ -51,12 +51,20 @@ fn wrong() -> &'static str {
 }
 
 /// A login and its password.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Credentials {
     /// What is typed as the login name.
     pub login: String,
     /// The right password.
     pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The accounts a fresh [`App`] holds.
