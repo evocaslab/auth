@@ -113,6 +113,18 @@ impl Throttle {
         Ok(())
     }
 
+    /// Give back the attempt the last allowed [`Throttle::check`] of `key` recorded, for an attempt
+    /// that turned out not to be a failure (a right password): only failures should count.
+    pub(crate) fn refund(&self, key: &str) {
+        let mut state = lock(&self.attempts);
+        if let Some(times) = state.by_key.get_mut(key) {
+            times.pop();
+            if times.is_empty() {
+                state.by_key.remove(key);
+            }
+        }
+    }
+
     /// Forget a key (after a successful login).
     pub fn clear(&self, key: &str) {
         lock(&self.attempts).by_key.remove(key);

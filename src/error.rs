@@ -36,6 +36,9 @@ pub enum Error {
     /// A mail cannot be built: a link's public URL or route was refused, or a part is missing; the text
     /// says which and never contains a token.
     Mail(&'static str),
+    /// The client address text of a request cannot be used by the sign-in limits (empty, over-long or not an
+    /// IP address); the text says which. Refuse the request, never fall back to a shared client.
+    Client(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -56,6 +59,7 @@ impl fmt::Display for Error {
             }
             Self::Store(why) => write!(f, "store failed: {why}"),
             Self::Mail(why) => write!(f, "mail refused: {why}"),
+            Self::Client(why) => write!(f, "client address refused: {why}"),
         }
     }
 }

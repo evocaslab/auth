@@ -13,26 +13,31 @@
 //! # struct MyApp;
 //! # impl auth::testkit::App for MyApp {
 //! #     fn accounts(&self) -> auth::testkit::Accounts { unimplemented!() }
-//! #     fn sign_in(&mut self, _: &str, _: &str, _: &str) -> auth::testkit::Reply { unimplemented!() }
-//! #     fn second_step(&mut self, _: &str, _: auth::testkit::Code, _: &str) -> auth::testkit::Reply { unimplemented!() }
-//! #     fn enrol_factor(&mut self, _: &str, _: &str) -> auth::testkit::Reply { unimplemented!() }
+//! #     fn sign_in(&mut self, _: &str, _: &str, _: &auth::sign_in::Client) -> auth::testkit::Reply { unimplemented!() }
+//! #     fn second_step(&mut self, _: &str, _: auth::testkit::Code, _: &auth::sign_in::Client) -> auth::testkit::Reply { unimplemented!() }
+//! #     fn enrol_factor(&mut self, _: &str, _: &auth::sign_in::Client) -> auth::testkit::Reply { unimplemented!() }
 //! # }
 //! auth::testkit::run(fresh, &auth::testkit::Limits::default()).assert_passed();
 //! ```
 
 use std::time::{Duration, Instant};
 
-/// Client addresses from the documentation ranges, a new one on every call. The app must treat each as
-/// its own client, for example through the header its trusted proxy sets.
+use crate::sign_in::Client;
+
+/// Client addresses from the documentation ranges, a new one on every call (about 760 of them, then they
+/// repeat). The app must treat each as its own client, for example through the header its trusted proxy
+/// sets.
 #[derive(Default)]
 struct Clients(usize);
 
 impl Clients {
-    fn next(&mut self) -> String {
-        const NETS: [&str; 3] = ["198.51.100", "203.0.113", "192.0.2"];
+    fn next(&mut self) -> Client {
+        const NETS: [[u8; 3]; 3] = [[198, 51, 100], [203, 0, 113], [192, 0, 2]];
         let n = self.0;
         self.0 += 1;
-        format!("{}.{}", NETS[n / 254 % NETS.len()], n % 254 + 1)
+        let [a, b, c] = NETS[n / 254 % NETS.len()];
+        let last = u8::try_from(n % 254 + 1).unwrap_or(1);
+        Client::from_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, last)))
     }
 }
 
@@ -126,21 +131,21 @@ pub trait App {
     fn accounts(&self) -> Accounts;
 
     /// Submit the password form from `client`.
-    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply;
+    fn sign_in(&mut self, login: &str, password: &str, client: &Client) -> Reply;
 
     /// Answer the second step of a pending sign-in.
-    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply;
+    fn second_step(&mut self, pending: &str, code: Code, client: &Client) -> Reply;
 
     /// With only the pending sign-in, try to add a new second factor of another kind than the one the
     /// account has: start and confirm it through every route that exists. Answer
     /// [`Outcome::Refused`] only if nothing was stored and no session was created.
-    fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply;
+    fn enrol_factor(&mut self, pending: &str, client: &Client) -> Reply;
 
     /// With only the pending sign-in of [`Accounts::with_factor`], try one more change of its factors
     /// through every route that exists. Answer [`Outcome::Refused`] only if nothing was changed and no
     /// session was created; answer `None` when the app has no such route. A `None` is not a pass: the
     /// report lists it in [`Report::skipped`] and [`Report::assert_passed`] prints it.
-    fn change_factors(&mut self, change: Change, pending: &str, client: &str) -> Option<Reply> {
+    fn change_factors(&mut self, change: Change, pending: &str, client: &Client) -> Option<Reply> {
         let _ = (change, pending, client);
         None
     }
@@ -150,6 +155,14 @@ pub trait App {
     /// no forced enrolment; the report lists the check as skipped.
     fn forced_enrolment(&self) -> Option<Credentials> {
         None
+    }
+
+    /// Whether the adapter can send the guesses of [`Limits::login_failures`] to one login, each from a
+    /// client address of its own (the app must take the client from the forwarding header the test
+    /// sets, and accept enough requests). The default is `false`: the check of the account-wide
+    /// ceiling is then reported in [`Report::skipped`], never passed.
+    fn many_clients(&self) -> bool {
+        false
     }
 }
 
@@ -190,6 +203,10 @@ pub struct Limits {
     /// Wrong second-step codes, over several pending sign-ins and clients, after which the right one
     /// must be refused.
     pub code_attempts: usize,
+    /// Wrong passwords for one login, each from a client of its own, after which a request without a
+    /// known device must no longer get in (the app's own ceiling must be at most this); `0` skips the
+    /// check. The adapter must be able to run it ([`App::many_clients`]).
+    pub login_failures: usize,
     /// Timed requests per case in one batch (the fastest of each is compared; cases that look
     /// different are timed for further batches); `0` skips the timing check.
     pub timing_samples: usize,
@@ -201,7 +218,8 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// 30 lock probes, 20 wrong codes, 9 timed samples, a factor of 2 over a 5 ms floor.
+    /// 30 lock probes, 20 wrong codes, 100 wrong passwords from different clients, 9 timed samples, a
+    /// factor of 2 over a 5 ms floor.
     ///
     /// The timing check only means something when the app hashes with its production Argon2
     /// parameters.
@@ -209,6 +227,7 @@ impl Default for Limits {
         Self {
             lock_probes: 30,
             code_attempts: 20,
+            login_failures: 100,
             timing_samples: 9,
             timing_factor: 2,
             timing_floor: Duration::from_millis(5),
@@ -240,6 +259,8 @@ pub enum Rule {
     SingleUse,
     /// Second-step guesses are limited.
     CodeThrottle,
+    /// Password guesses at one login are limited over all clients together, not only per client.
+    LoginCeiling,
 }
 
 /// One broken rule.
@@ -323,11 +344,49 @@ pub fn run<A: App>(mut fresh: impl FnMut() -> A, limits: &Limits) -> Report {
     forced_enrolment(&mut fresh(), &mut clients, &mut report);
     single_use(&mut fresh(), &mut clients, &mut report);
     code_throttle(&mut fresh(), &mut clients, limits, &mut report);
+    login_ceiling(&mut fresh(), &mut clients, limits, &mut report);
     report
 }
 
+/// A guesser with many clients: each has its own budget, so only a limit on the login itself stops
+/// them. After the guesses the right password, from one more new client, must not get in. (The
+/// owner on a known device is the app's own check: the suite cannot send a device cookie.)
+fn login_ceiling<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, report: &mut Report) {
+    if limits.login_failures == 0 {
+        report
+            .skipped
+            .push("account-wide password ceiling (Limits::login_failures is 0)".to_owned());
+        return;
+    }
+    if !app.many_clients() {
+        report.skipped.push(
+            "account-wide password ceiling (App::many_clients is false: the adapter cannot send \
+             each request from its own client)"
+                .to_owned(),
+        );
+        return;
+    }
+    let user = app.accounts().plain;
+    let _last = burst(app, &user.login, limits.login_failures, None, clients);
+    let reply = app.sign_in(&user.login, &user.password, &clients.next());
+    report.require(
+        reply.outcome == Outcome::Refused,
+        Rule::LoginCeiling,
+        format!(
+            "after {} wrong passwords from different clients, a new client still gets in \
+             (status {})",
+            limits.login_failures, reply.status
+        ),
+    );
+}
+
 /// The right password of the account with a factor, giving its pending sign-in.
-fn pending<A: App>(app: &mut A, client: &str, rule: Rule, report: &mut Report) -> Option<String> {
+fn pending<A: App>(
+    app: &mut A,
+    client: &Client,
+    rule: Rule,
+    report: &mut Report,
+) -> Option<String> {
     let user = app.accounts().with_factor;
     let reply = app.sign_in(&user.login, &user.password, client);
     if let Outcome::Pending(token) = reply.outcome {
@@ -387,12 +446,12 @@ fn burst<A: App>(
     app: &mut A,
     login: &str,
     times: usize,
-    one: Option<&str>,
+    one: Option<&Client>,
     clients: &mut Clients,
 ) -> Option<Reply> {
     let mut last = None;
     for _ in 0..times {
-        let client = one.map_or_else(|| clients.next(), str::to_owned);
+        let client = one.cloned().unwrap_or_else(|| clients.next());
         last = Some(app.sign_in(login, wrong(), &client));
     }
     last
@@ -429,7 +488,7 @@ fn same_answer<A: App>(
                 &mut fresh(),
                 login,
                 limits.lock_probes,
-                one.as_deref(),
+                one.as_ref(),
                 clients,
             )
         });
@@ -488,7 +547,7 @@ fn require_alike(
     );
 }
 
-fn timed<A: App>(app: &mut A, login: &str, password: &str, client: &str) -> Duration {
+fn timed<A: App>(app: &mut A, login: &str, password: &str, client: &Client) -> Duration {
     let start = Instant::now();
     let _reply = app.sign_in(login, password, client);
     start.elapsed()
@@ -605,7 +664,7 @@ fn no_third_party_lock<A: App>(
             &mut app,
             &user.login,
             limits.lock_probes,
-            one.as_deref(),
+            one.as_ref(),
             clients,
         );
         let reply = app.sign_in(&user.login, &user.password, &clients.next());
@@ -776,8 +835,8 @@ fn single_use<A: App>(app: &mut A, clients: &mut Clients, report: &mut Report) {
 /// Guesses spread over pending sign-ins and clients: a limit on either one alone is reset at will.
 fn code_throttle<A: App>(app: &mut A, clients: &mut Clients, limits: &Limits, report: &mut Report) {
     let user = app.accounts().with_factor;
-    let mut current: Option<(String, String)> = None;
-    let mut guessed: Vec<(String, String)> = Vec::new();
+    let mut current: Option<(String, Client)> = None;
+    let mut guessed: Vec<(String, Client)> = Vec::new();
     let mut accepted = false;
     for guess in 0..limits.code_attempts {
         if guess % CODES_PER_PENDING == 0 {

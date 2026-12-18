@@ -6,6 +6,40 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+Breaking: the next release is 0.13.0 (a minor while `0.x`).
+
+### Added
+
+- `sign_in::Client`: who sent a request, as the engine's per-client limits see it. `Client::from_ip` masks IPv6 to its
+  `/64` (and reads an IPv4-mapped address as IPv4); `Client::from_trusted_header` takes the address text the trusted
+  proxy appended and refuses empty, whitespace-only, over-long and non-IP text with the new `Error::Client`. There is no
+  constant fallback: an app that cannot name the client refuses the request.
+- Account-wide failure ceiling at the password step: `Config::login_failures` (default 100) failed password steps per
+  normalized login within `Config::login_window` (default 24 h), counted over all clients. Past it only a request with
+  `Typed::known_device` may try the password; everyone else gets `Refused::Wrong` after the same Argon2 verification as
+  any wrong password (an unknown login is counted the same way). A successful sign-in from a known device clears the
+  login's count, and known-device requests are never counted, so a stranger cannot lock the owner's device out. The
+  price: past the ceiling an owner on a browser without a known device waits for the window.
+- `testkit`: `Rule::LoginCeiling`, `Limits::login_failures` (default 100) and `App::many_clients` guess one login from
+  many distinct clients and require that a new client no longer gets in. An adapter that returns `false` (the default)
+  or a `login_failures` of 0 gets the check listed in `Report::skipped`, never passed.
+
+### Changed
+
+- Breaking: `Typed::client` is `&Client` (was `&str`), `Typed` has the new field `known_device`, `Engine::begin` takes
+  `&Client`, and `Config` has the new fields `login_failures` and `login_window`. In `testkit`, `App::sign_in`,
+  `second_step`, `enrol_factor` and `change_factors` take `&Client`; `Rule` has the new variant `LoginCeiling`.
+  __Migration__: build the client once per request, from the peer address (`Client::from_ip`) or from the proxy's
+  appended address (`Client::from_trusted_header(..)?`, answering an error when it fails), and pass `&client`; set
+  `known_device` from `device::classify(..) == Seen::Known` for the account you found (`false` for an unknown login);
+  in a testkit adapter use `client.as_str()` where the text was used, and return `true` from `App::many_clients` when
+  each request can come from its own client. Behind a shared NAT or one egress address, raise `client_attempts`.
+- The per-client count (`Config::client_attempts`) and the login ceiling now count failed password steps only: a right
+  password is given back its count, so a busy shared address is not throttled by its own successful sign-ins. Second
+  steps still count per client.
+- The module claim in `sign_in` now states what holds with a shared client address: the lock is per (login, client), so
+  two people behind one address share it, and every bound is per engine, so per process (N instances multiply it by N).
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
