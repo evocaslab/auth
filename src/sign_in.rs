@@ -19,7 +19,9 @@
 //! - every second step is counted before the factor is checked, per pending sign-in and per account
 //!   (only someone who knows the password can reach that count);
 //! - a pending sign-in is single use, and [`may_change_factors`] refuses it any factor change once the
-//!   account has a confirmed factor.
+//!   account has a confirmed factor;
+//! - the engine holds at most [`Config::max_pending`] pending sign-ins, and a step begun before
+//!   [`Engine::revoke`] never ends in a session.
 //!
 //! The equal cost holds for stored hashes made with the engine's parameters: rehash when
 //! [`Passed::rehash`] says so. The app's own account lookup must not take visibly longer for one case
@@ -76,16 +78,21 @@ pub struct Config {
     pub account_factor_attempts: usize,
     /// The window of the three counts above.
     pub window: Duration,
-    /// How long a pending sign-in lives. [`Config::password_attempts`] bounds how many one client
-    /// can create; none is ever dropped to make room for another.
+    /// How long a pending sign-in lives. [`Config::password_attempts`] bounds how many one (login,
+    /// client) pair can create within the window, [`Config::client_attempts`] one client; none is ever
+    /// dropped to make room for another.
     pub pending_ttl: Duration,
     /// Second-step attempts per pending sign-in.
     pub pending_attempts: u32,
+    /// Pending sign-ins alive at once, over all accounts and clients. A password step that would pass
+    /// while the engine is full answers [`Refused::Wrong`] (after the same Argon2 verification), and
+    /// no live pending sign-in is dropped; the room comes back as they expire or are used.
+    pub max_pending: usize,
 }
 
 impl Default for Config {
     /// 5 per (login, client), 50 per client and 10 second steps per account in 15 minutes; a pending
-    /// sign-in lives 5 minutes with 5 attempts.
+    /// sign-in lives 5 minutes with 5 attempts; at most 10 000 live at once.
     fn default() -> Self {
         Self {
             password_attempts: 5,
@@ -94,6 +101,7 @@ impl Default for Config {
             window: Duration::minutes(15),
             pending_ttl: Duration::minutes(5),
             pending_attempts: 5,
+            max_pending: 10_000,
         }
     }
 }
@@ -349,14 +357,18 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         };
         let rehash = self.hasher.needs_rehash(phc);
         let next = match decide(self.policy, &account, now) {
-            Decision::Proceed => self.signed_in(id, &pair, None),
-            Decision::EnrolSoon { deadline } => self.signed_in(id, &pair, Some(deadline)),
+            Decision::Proceed => self.signed_in(id, &pair, None, now)?,
+            Decision::EnrolSoon { deadline } => self.signed_in(id, &pair, Some(deadline), now)?,
             Decision::Challenge(factors) => Next::SecondFactor {
-                pending: self.insert(id, factors.clone(), pair, now),
+                pending: self
+                    .insert(id, factors.clone(), pair, now)
+                    .ok_or(Refused::Wrong)?,
                 factors,
             },
             Decision::EnrolNow => Next::Enrol {
-                pending: self.insert(id, Vec::new(), pair, now),
+                pending: self
+                    .insert(id, Vec::new(), pair, now)
+                    .ok_or(Refused::Wrong)?,
             },
             // Only a passkey sign-in answers this, never the password path; refuse if it ever does.
             Decision::PasswordlessOff => return Err(Refused::Wrong),
@@ -364,25 +376,46 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         Ok(Passed { rehash, next })
     }
 
-    fn signed_in(&self, account: A, pair: &str, enrol_by: Option<OffsetDateTime>) -> Next<A> {
+    /// A full session, unless [`Engine::revoke`] ran after this step took its `now`: then the answer is
+    /// the one of a wrong password, and the pair's count stays.
+    fn signed_in(
+        &self,
+        account: A,
+        pair: &str,
+        enrol_by: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<Next<A>, Refused> {
+        let revoked = self
+            .state()
+            .revoked
+            .get(&account)
+            .is_some_and(|at| now <= *at);
+        if revoked {
+            return Err(Refused::Wrong);
+        }
         self.pairs.clear(pair);
-        Next::SignedIn { account, enrol_by }
+        Ok(Next::SignedIn { account, enrol_by })
     }
 
+    /// The token of a new pending sign-in; `None` when the engine already holds
+    /// [`Config::max_pending`] live ones.
     fn insert(
         &self,
         account: A,
         factors: Vec<Factor>,
         pair: String,
         now: OffsetDateTime,
-    ) -> Zeroizing<String> {
+    ) -> Option<Zeroizing<String>> {
         let token = Token::generate();
         let ttl = self.config.pending_ttl;
         let mut state = self.state();
         state.pending.retain(|_, p| now - p.created_at < ttl);
         state.revoked.retain(|_, at| now - *at < ttl);
         if state.revoked.get(&account).is_some_and(|at| now <= *at) {
-            return Zeroizing::new(token.expose().to_owned());
+            return Some(Zeroizing::new(token.expose().to_owned()));
+        }
+        if state.pending.len() >= self.config.max_pending {
+            return None;
         }
         state.pending.insert(
             token.digest(),
@@ -394,7 +427,7 @@ impl<A: Clone + Eq + Hash> Engine<A> {
                 attempts: 0,
             },
         );
-        Zeroizing::new(token.expose().to_owned())
+        Some(Zeroizing::new(token.expose().to_owned()))
     }
 
     /// The account of a live pending sign-in (to show the challenge or start an enrolment).
@@ -527,7 +560,8 @@ impl<A: Clone + Eq + Hash> Engine<A> {
     }
 
     /// Drop every pending sign-in of an account, also one being created by a password step that began
-    /// before `now`: call it on a password change, a factor reset and "sign out everywhere".
+    /// before `now`, whether it would end in a pending sign-in or a full session (that step answers
+    /// [`Refused::Wrong`]): call it on a password change, a factor reset and "sign out everywhere".
     pub fn revoke(&self, account: &A, now: OffsetDateTime) {
         let mut state = self.state();
         state.pending.retain(|_, p| p.account != *account);
