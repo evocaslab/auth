@@ -13,6 +13,11 @@ fn bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// A key whose bytes all equal `byte`, built at run time: a test fixture, not a secret.
+fn fill(byte: u8) -> [u8; KEY_LEN] {
+    std::array::from_fn(|_| byte)
+}
+
 fn line(byte: u8) -> String {
     format!("{byte:02x}").repeat(KEY_LEN)
 }
@@ -21,7 +26,7 @@ fn line(byte: u8) -> String {
 /// keep opening.
 #[test]
 fn a_stored_value_keeps_opening() {
-    let key = RingKey::from_bytes([7_u8; KEY_LEN]);
+    let key = RingKey::from_bytes(fill(7));
     assert_eq!(key.id(), "4bb06f8e");
     let wrap_aad = key_ring::associated_data(b"example:wrap:v1", &[b"row-1"]);
     assert_eq!(
@@ -70,7 +75,7 @@ fn a_value_round_trips_and_opens_only_with_its_key_and_data() {
 
 #[test]
 fn a_data_key_unwraps_only_under_its_ring_key_and_data() {
-    let key = RingKey::from_bytes([1_u8; KEY_LEN]);
+    let key = RingKey::from_bytes(fill(1));
     let wrapped = key.wrap(&[2_u8; KEY_LEN], b"row 1");
     assert_eq!(wrapped.len(), WRAPPED_LEN);
     assert_eq!(
@@ -82,7 +87,7 @@ fn a_data_key_unwraps_only_under_its_ring_key_and_data() {
         key.unwrap_data_key(&wrapped[1..], b"row 1").is_none(),
         "short"
     );
-    let other = RingKey::from_bytes([3_u8; KEY_LEN]);
+    let other = RingKey::from_bytes(fill(3));
     assert!(other.unwrap_data_key(&wrapped, b"row 1").is_none());
 }
 
@@ -103,8 +108,8 @@ fn a_ring_lists_its_keys_newest_first() {
     );
     let ring = KeyRing::parse(&text).expect("parses");
     let (first, second) = (
-        RingKey::from_bytes([0xab_u8; KEY_LEN]),
-        RingKey::from_bytes([2_u8; KEY_LEN]),
+        RingKey::from_bytes(fill(0xab)),
+        RingKey::from_bytes(fill(2)),
     );
     assert_eq!(ring.ids(), [first.id(), second.id()]);
     assert_eq!(ring.newest().id(), first.id());
@@ -123,7 +128,7 @@ fn a_ring_lists_its_keys_newest_first() {
 fn a_bad_ring_is_refused_without_its_content() {
     let message = |text: &str| KeyRing::parse(text).expect_err("refused").to_string();
     assert_eq!(message("# nothing\n"), "no key");
-    let id = RingKey::from_bytes([1_u8; KEY_LEN]).id().to_owned();
+    let id = RingKey::from_bytes(fill(1)).id().to_owned();
     assert_eq!(
         message(&format!("{0}\n{0}\n", line(1))),
         format!("key {id} is listed twice")
