@@ -2,11 +2,12 @@
 //! Dependency-free and seeded like `tests/properties.rs`: a failing case names its seed.
 
 use std::hash::{BuildHasher, RandomState};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use auth::password::{Hasher, Params};
 use auth::second_factor::{Account, Enrolled, Factor, Policy};
-use auth::sign_in::{Attempt, Config, Engine, Found, Next, Typed};
+use auth::sign_in::{Attempt, Client, Config, Engine, Found, Next, Typed};
 use time::{Duration, OffsetDateTime};
 
 const CASES: u64 = 60;
@@ -44,7 +45,7 @@ struct Token {
     begun: u32,
     consumed: bool,
     revoked: bool,
-    client: String,
+    client: Client,
 }
 
 impl Token {
@@ -62,7 +63,7 @@ struct Model {
     tokens: Vec<Token>,
     open: Vec<(usize, Attempt<u64>)>,
     /// Password steps the lock let through, as (account, client, when).
-    tries: Vec<(u64, String, OffsetDateTime)>,
+    tries: Vec<(u64, Client, OffsetDateTime)>,
     /// The last revocation of each account.
     revoked_at: [Option<OffsetDateTime>; 3],
     /// How often each lock was met: a lock never met is a lock never checked.
@@ -102,8 +103,9 @@ impl Model {
         }
     }
 
-    fn client(&mut self) -> String {
-        format!("client{}", self.rng.below(4))
+    fn client(&mut self) -> Client {
+        let n = u8::try_from(self.rng.below(4)).expect("small");
+        Client::from_ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, n)))
     }
 
     fn password(&mut self, phc: &str) {
@@ -115,6 +117,7 @@ impl Model {
             login: &format!("user{account}"),
             password: if right { password } else { &password[1..] },
             client: &client,
+            known_device: false,
         };
         let found = Found {
             id: account,

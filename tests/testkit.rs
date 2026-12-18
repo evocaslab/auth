@@ -2,12 +2,13 @@
 //! time (each is found). Without the second half the suite could pass everything.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use auth::password::{Hasher, Params};
 use auth::second_factor::{Account, Enrolled, Factor, Policy};
 use auth::sign_in::{
-    Config, Engine, Found, Next, Refused, SessionState, Typed, may_change_factors,
+    Client, Config, Engine, Found, Next, Refused, SessionState, Typed, may_change_factors,
 };
 use auth::testkit::{Accounts, App, Change, Code, Credentials, Limits, Outcome, Reply, Rule, run};
 use auth::token::Token;
@@ -48,6 +49,8 @@ enum Hole {
     Reusable,
     /// Second steps are not counted.
     Unlimited,
+    /// Password failures are limited per client and per pair only, not per login over all clients.
+    NoCeiling,
     /// Everything is refused: a broken adapter must not pass.
     Dead,
     /// A wrong password for the account with a factor opens a pending sign-in.
@@ -74,7 +77,7 @@ struct Server {
     enrol_tokens: Vec<String>,
     phc: String,
     /// Wrong passwords per client.
-    failures: HashMap<String, usize>,
+    failures: HashMap<Client, usize>,
     /// Password steps that passed to a second step; and a number that is never repeated.
     issued: usize,
     calls: usize,
@@ -116,6 +119,9 @@ fn server(hole: Hole, params: Params) -> Server {
     if hole == Hole::PerPendingOnly {
         config.account_factor_attempts = usize::MAX;
     }
+    if hole == Hole::NoCeiling {
+        config.login_failures = usize::MAX;
+    }
     if hole == Hole::NoPasswordThrottle {
         config.password_attempts = usize::MAX;
         config.client_attempts = usize::MAX;
@@ -154,7 +160,7 @@ impl App for Server {
         }
     }
 
-    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+    fn sign_in(&mut self, login: &str, password: &str, client: &Client) -> Reply {
         if login == FORCED && self.hole != Hole::Dead {
             return self.forced_sign_in(password, client);
         }
@@ -203,14 +209,17 @@ impl App for Server {
         });
         self.calls += 1;
         let counted_as = if self.hole == Hole::FactorUncounted && enrolled == Some((2, true)) {
-            format!("{client}-{}", self.calls)
+            // Every request its own client: the engine cannot tie the failures together.
+            let n = u32::try_from(self.calls).expect("few calls");
+            Client::from_ip(IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n)))
         } else {
-            client.to_owned()
+            client.clone()
         };
         let typed = Typed {
             login,
             password,
             client: &counted_as,
+            known_device: false,
         };
         match self.engine.password_step(typed, found, now()) {
             Ok(passed) => match passed.next {
@@ -226,13 +235,13 @@ impl App for Server {
             },
             Err(Refused::Throttled { .. }) => reply(429, "slow down", Outcome::Refused),
             Err(_) => {
-                *self.failures.entry(client.to_owned()).or_default() += 1;
+                *self.failures.entry(client.clone()).or_default() += 1;
                 refused()
             }
         }
     }
 
-    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+    fn second_step(&mut self, pending: &str, code: Code, client: &Client) -> Reply {
         if self.enrol_tokens.iter().any(|t| t == pending) {
             return self.enrol_second_step(pending, client);
         }
@@ -260,11 +269,11 @@ impl App for Server {
         signed_in()
     }
 
-    fn enrol_factor(&mut self, pending: &str, _client: &str) -> Reply {
+    fn enrol_factor(&mut self, pending: &str, _client: &Client) -> Reply {
         self.change(pending, self.hole == Hole::EnrolsWhilePending)
     }
 
-    fn change_factors(&mut self, change: Change, pending: &str, _client: &str) -> Option<Reply> {
+    fn change_factors(&mut self, change: Change, pending: &str, _client: &Client) -> Option<Reply> {
         let hole = matches!(
             (self.hole, change),
             (Hole::ReplacesCodes, Change::ReplaceRecoveryCodes)
@@ -279,6 +288,10 @@ impl App for Server {
             login: FORCED.to_owned(),
             password: PASSWORD.to_owned(),
         })
+    }
+
+    fn many_clients(&self) -> bool {
+        true
     }
 }
 
@@ -297,7 +310,7 @@ impl Server {
     }
 
     /// The account that must enrol: its own engine, its own tokens.
-    fn forced_sign_in(&mut self, password: &str, client: &str) -> Reply {
+    fn forced_sign_in(&mut self, password: &str, client: &Client) -> Reply {
         let found = Found {
             id: 3,
             password_hash: Some(&self.phc),
@@ -310,6 +323,7 @@ impl Server {
             login: FORCED,
             password,
             client,
+            known_device: false,
         };
         match self.forcing.password_step(typed, Some(found), now()) {
             Ok(passed) => match passed.next {
@@ -324,7 +338,7 @@ impl Server {
     }
 
     /// A code on an enrolment's pending sign-in: the engine does not take it as a second step.
-    fn enrol_second_step(&mut self, pending: &str, client: &str) -> Reply {
+    fn enrol_second_step(&mut self, pending: &str, client: &Client) -> Reply {
         if self.hole == Hole::EnrolSignsIn {
             return signed_in();
         }
@@ -367,6 +381,7 @@ fn every_hole_is_found() {
         (Hole::LockOracle, Rule::PasswordThrottle),
         (Hole::OneClientLock, Rule::NoThirdPartyLock),
         (Hole::FactorUncounted, Rule::PasswordThrottle),
+        (Hole::NoCeiling, Rule::LoginCeiling),
         (Hole::FewPending, Rule::CodeThrottle),
         (Hole::Dead, Rule::Setup),
         (Hole::WrongOpensPending, Rule::SameAnswer),
@@ -415,7 +430,7 @@ fn a_missing_dummy_hash_shows_in_the_timing() {
 /// passwords this client has sent it, this one included.
 struct Slowed<'a> {
     app: Server,
-    sent: HashMap<(String, String), usize>,
+    sent: HashMap<(String, Client), usize>,
     slow: &'a dyn Fn(&str, usize) -> bool,
 }
 
@@ -424,11 +439,11 @@ impl App for Slowed<'_> {
         self.app.accounts()
     }
 
-    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+    fn sign_in(&mut self, login: &str, password: &str, client: &Client) -> Reply {
         if password != PASSWORD && password.len() < 100 {
             let sent = self
                 .sent
-                .entry((login.to_owned(), client.to_owned()))
+                .entry((login.to_owned(), client.clone()))
                 .or_default();
             *sent += 1;
             if (self.slow)(login, *sent) {
@@ -438,20 +453,24 @@ impl App for Slowed<'_> {
         self.app.sign_in(login, password, client)
     }
 
-    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+    fn second_step(&mut self, pending: &str, code: Code, client: &Client) -> Reply {
         self.app.second_step(pending, code, client)
     }
 
-    fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply {
+    fn enrol_factor(&mut self, pending: &str, client: &Client) -> Reply {
         self.app.enrol_factor(pending, client)
     }
 
-    fn change_factors(&mut self, change: Change, pending: &str, client: &str) -> Option<Reply> {
+    fn change_factors(&mut self, change: Change, pending: &str, client: &Client) -> Option<Reply> {
         self.app.change_factors(change, pending, client)
     }
 
     fn forced_enrolment(&self) -> Option<Credentials> {
         self.app.forced_enrolment()
+    }
+
+    fn many_clients(&self) -> bool {
+        self.app.many_clients()
     }
 }
 
@@ -463,15 +482,15 @@ impl App for Bare {
         self.0.accounts()
     }
 
-    fn sign_in(&mut self, login: &str, password: &str, client: &str) -> Reply {
+    fn sign_in(&mut self, login: &str, password: &str, client: &Client) -> Reply {
         self.0.sign_in(login, password, client)
     }
 
-    fn second_step(&mut self, pending: &str, code: Code, client: &str) -> Reply {
+    fn second_step(&mut self, pending: &str, code: Code, client: &Client) -> Reply {
         self.0.second_step(pending, code, client)
     }
 
-    fn enrol_factor(&mut self, pending: &str, client: &str) -> Reply {
+    fn enrol_factor(&mut self, pending: &str, client: &Client) -> Reply {
         self.0.enrol_factor(pending, client)
     }
 }
@@ -484,8 +503,13 @@ fn a_probe_the_adapter_cannot_run_is_reported_as_skipped() {
     };
     let report = run(|| Bare(server(Hole::None, Params::cheap())), &limits);
     assert!(report.passed(), "{report:?}");
-    // three changes of the factors and the forced enrolment
-    assert_eq!(report.skipped.len(), 4, "{:?}", report.skipped);
+    // three changes of the factors, the forced enrolment and the many-client ceiling
+    assert_eq!(report.skipped.len(), 5, "{:?}", report.skipped);
+    assert!(
+        report.skipped.iter().any(|s| s.contains("many_clients")),
+        "{:?}",
+        report.skipped
+    );
     let full = check(Hole::None);
     assert!(full.skipped.is_empty(), "{:?}", full.skipped);
 }

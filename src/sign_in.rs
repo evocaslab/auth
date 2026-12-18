@@ -11,9 +11,21 @@
 //!
 //! Rules (each one has a test in `tests/sign_in.rs`):
 //!
-//! - an unknown login, a wrong password, an over-long password and a locked login all answer
-//!   [`Refused::Wrong`] after one Argon2 verification;
-//! - the password lock is per (login, client), so nobody can lock another person out of an account;
+//! - an unknown login, a wrong password, an over-long password, a locked login and a login past its
+//!   ceiling all answer [`Refused::Wrong`] after one Argon2 verification;
+//! - the password lock is per (login, [`Client`]): someone on another client address cannot lock a
+//!   person out of an account by guessing. Two people behind one shared address *are* one client, and
+//!   share the lock and [`Config::client_attempts`]: raise that count behind a shared NAT;
+//! - the engine counts failed password steps only (a right password is given back its count, at the
+//!   client, the pair and the login ceiling), so a busy shared address is not throttled by its own
+//!   successful sign-ins;
+//! - account-wide, [`Config::login_failures`] failed password steps within [`Config::login_window`], from
+//!   any clients, close the password step of that login (normalized, so an unknown login behaves the same)
+//!   to everyone except a request that [`Typed::known_device`] vouches for. This bounds a guesser who
+//!   brings many clients against an account without a second factor. The price: past the ceiling the owner
+//!   on a browser without a known device cannot sign in until the window has passed (a guesser who keeps
+//!   trying keeps it closed); the owner on a known device is never locked out by strangers, and a
+//!   successful sign-in from a known device clears the login's count;
 //! - a pending sign-in is found only by its random token, never by the typed login, and a failed
 //!   password attempt, right or wrong, does not touch it;
 //! - every second step is counted before the factor is checked, per pending sign-in and per account
@@ -22,6 +34,11 @@
 //!   account has a confirmed factor;
 //! - the engine holds at most [`Config::max_pending`] pending sign-ins, and a step begun before
 //!   [`Engine::revoke`] never ends in a session.
+//!
+//! The client address ([`Client`]) is only ever the one the trusted proxy appended (or the peer address
+//! when there is no proxy); there is no constant fallback, because one shared key is a global off switch
+//! for every per-client limit. Every bound above is per engine, so per process: N instances behind a
+//! balancer multiply each of them by N.
 //!
 //! The equal cost holds for stored hashes made with the engine's parameters: rehash when
 //! [`Passed::rehash`] says so. The app's own account lookup must not take visibly longer for one case
@@ -32,7 +49,7 @@
 //! ```
 //! use auth::password::{Hasher, Params};
 //! use auth::second_factor::{Account, Enrolled, Factor, Policy};
-//! use auth::sign_in::{Config, Engine, Found, Next, Typed};
+//! use auth::sign_in::{Client, Config, Engine, Found, Next, Typed};
 //! use time::OffsetDateTime;
 //!
 //! let hasher = Hasher::new(Params::cheap())?;
@@ -41,12 +58,18 @@
 //! let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)?;
 //! let account = Account { created_at: now, enrolled: Enrolled { totp: true, ..Enrolled::default() } };
 //!
-//! let typed = Typed { login: "ann@example.com", password: "correct horse battery", client: "203.0.113.7" };
+//! let client = Client::from_trusted_header("203.0.113.7")?;
+//! let typed = Typed {
+//!     login: "ann@example.com",
+//!     password: "correct horse battery",
+//!     client: &client,
+//!     known_device: false,
+//! };
 //! let found = Found { id: 7, password_hash: Some(&phc), account };
 //! let Ok(passed) = engine.password_step(typed, Some(found), now) else { panic!("right password") };
 //! let Next::SecondFactor { pending, .. } = passed.next else { panic!("a factor is enrolled") };
 //!
-//! let Ok(attempt) = engine.begin(&pending, typed.client, now) else { panic!("pending is fresh") };
+//! let Ok(attempt) = engine.begin(&pending, &client, now) else { panic!("pending is fresh") };
 //! // ... the app checks the code for `attempt.account()`, then, only when it is right:
 //! assert_eq!(engine.finish(attempt, Factor::Totp, now), Ok(7));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -54,11 +77,13 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use time::{Duration, OffsetDateTime};
 use zeroize::Zeroizing;
 
+use crate::error::Error;
 use crate::password::{Hasher, MAX_PASSWORD_LEN};
 use crate::second_factor::{Account, Decision, Enrolled, Factor, Policy, decide};
 use crate::throttle::Throttle;
@@ -67,17 +92,77 @@ use crate::token::Token;
 /// Longest login name looked at; longer input is refused without being remembered.
 const MAX_LOGIN_LEN: usize = 320;
 
+/// Longest client text taken from a header (the longest IPv6 text is 45 bytes).
+const MAX_CLIENT_LEN: usize = 64;
+
+/// Who sent a request, as the engine's per-client limits see it: an IPv4 address, or an IPv6 address
+/// reduced to its `/64` prefix (one user of such a network owns the whole prefix, and would otherwise
+/// have endless "clients").
+///
+/// Build it from the peer address ([`Client::from_ip`]) or, behind a reverse proxy, from the one
+/// address that proxy appended to the forwarding header ([`Client::from_trusted_header`]). A request
+/// without one is refused by the app; there is no "unknown" client, because a shared key would turn
+/// every per-client limit into a global switch. Behind a shared NAT every user is the same client:
+/// raise [`Config::client_attempts`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Client(String);
+
+impl Client {
+    /// The client of this address; IPv6 (also written as IPv4-mapped) is masked to its `/64`.
+    #[must_use]
+    pub fn from_ip(ip: IpAddr) -> Self {
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => Self(v4.to_string()),
+            IpAddr::V6(v6) => {
+                let [a, b, c, d, ..] = v6.segments();
+                Self(format!("{a:x}:{b:x}:{c:x}:{d:x}::/64"))
+            }
+        }
+    }
+
+    /// The client from the address text the trusted proxy appended to the forwarding header. Only the
+    /// proxy's own, last-appended entry may be passed: an earlier one was written by the client.
+    ///
+    /// # Errors
+    /// [`Error::Client`] for text that is empty, only whitespace, longer than 64 bytes or not an IP
+    /// address. The app answers such a request with an error, never with a shared fallback client.
+    pub fn from_trusted_header(text: &str) -> Result<Self, Error> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Client("empty client address"));
+        }
+        if text.len() > MAX_CLIENT_LEN {
+            return Err(Error::Client("client address too long"));
+        }
+        text.parse::<IpAddr>()
+            .map(Self::from_ip)
+            .map_err(|_| Error::Client("client address is not an IP address"))
+    }
+
+    /// The counter key text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The limits of one app's sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Password attempts per (login, client) within [`Config::window`] before the lock.
     pub password_attempts: usize,
-    /// Password and second-step attempts per client within [`Config::window`], over all logins.
+    /// Failed password steps and second steps per client within [`Config::window`], over all logins.
+    /// Everyone behind one shared address is one client: raise this there.
     pub client_attempts: usize,
     /// Second-step attempts per account within [`Config::window`], over all pending sign-ins.
     pub account_factor_attempts: usize,
     /// The window of the three counts above.
     pub window: Duration,
+    /// Failed password steps per normalized login within [`Config::login_window`], from all clients
+    /// together; past it only a request with [`Typed::known_device`] may try the password.
+    pub login_failures: usize,
+    /// The window of [`Config::login_failures`]; long, so a slow guesser from many clients is counted.
+    pub login_window: Duration,
     /// How long a pending sign-in lives. [`Config::password_attempts`] bounds how many one (login,
     /// client) pair can create within the window, [`Config::client_attempts`] one client; none is ever
     /// dropped to make room for another.
@@ -91,14 +176,17 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// 5 per (login, client), 50 per client and 10 second steps per account in 15 minutes; a pending
-    /// sign-in lives 5 minutes with 5 attempts; at most 10 000 live at once.
+    /// 5 per (login, client), 50 per client and 10 second steps per account in 15 minutes; 100 failed
+    /// password steps per login in 24 hours; a pending sign-in lives 5 minutes with 5 attempts; at most
+    /// 10 000 live at once.
     fn default() -> Self {
         Self {
             password_attempts: 5,
             client_attempts: 50,
             account_factor_attempts: 10,
             window: Duration::minutes(15),
+            login_failures: 100,
+            login_window: Duration::hours(24),
             pending_ttl: Duration::minutes(5),
             pending_attempts: 5,
             max_pending: 10_000,
@@ -113,15 +201,20 @@ pub struct Typed<'a> {
     pub login: &'a str,
     /// The password.
     pub password: &'a str,
-    /// The client address, taken from a proxy header only when the peer is the trusted proxy. Pass an
-    /// IPv6 address as its `/64` prefix, or one user of such a network has endless "clients".
-    pub client: &'a str,
+    /// The client, from the peer address or from the trusted proxy's appended address, never a constant.
+    pub client: &'a Client,
+    /// The request carries a device cookie that [`crate::device::classify`] found to be one of *this
+    /// account's* known devices ([`crate::device::Seen::Known`]). Set it only after that check; for an
+    /// unknown login, or a login with no known device, it is `false`. It lets the request past
+    /// [`Config::login_failures`], and its success clears that count.
+    pub known_device: bool,
 }
 
 impl std::fmt::Debug for Typed<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Typed")
             .field("client", &self.client)
+            .field("known_device", &self.known_device)
             .finish_non_exhaustive()
     }
 }
@@ -199,7 +292,8 @@ impl<A: std::fmt::Debug> std::fmt::Debug for Next<A> {
 /// Why a step was refused. Show one message per variant and nothing finer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Wrong login or password; also the answer while a (login, client) pair is locked.
+    /// Wrong login or password; also the answer while a (login, client) pair is locked or the login is past
+    /// [`Config::login_failures`].
     Wrong,
     /// Too many attempts from this client, or too many second steps for the account.
     Throttled {
@@ -270,6 +364,7 @@ pub struct Engine<A> {
     config: Config,
     pairs: Throttle,
     clients: Throttle,
+    logins: Throttle,
     state: Mutex<State<A>>,
 }
 
@@ -282,10 +377,14 @@ impl<A> std::fmt::Debug for Engine<A> {
     }
 }
 
+/// The login as every counter sees it: trimmed, any case.
+fn normalize(login: &str) -> String {
+    login.trim().to_lowercase()
+}
+
 /// The counter key; the length prefix keeps one pair from spelling another.
-fn pair_key(login: &str, client: &str) -> String {
-    let login = login.trim().to_lowercase();
-    format!("{}:{login}{client}", login.len())
+fn pair_key(login: &str, client: &Client) -> String {
+    format!("{}:{login}{}", login.len(), client.as_str())
 }
 
 impl<A: Clone + Eq + Hash> Engine<A> {
@@ -298,6 +397,7 @@ impl<A: Clone + Eq + Hash> Engine<A> {
             config,
             pairs: Throttle::new(config.password_attempts, config.window),
             clients: Throttle::new(config.client_attempts, config.window),
+            logins: Throttle::new(config.login_failures, config.login_window),
             state: Mutex::new(State {
                 pending: HashMap::new(),
                 factor_attempts: HashMap::new(),
@@ -316,9 +416,9 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn client_allowed(&self, client: &str, now: OffsetDateTime) -> Result<(), Refused> {
+    fn client_allowed(&self, client: &Client, now: OffsetDateTime) -> Result<(), Refused> {
         self.clients
-            .check(client, now)
+            .check(client.as_str(), now)
             .map_err(|retry_after| Refused::Throttled { retry_after })
     }
 
@@ -327,7 +427,8 @@ impl<A: Clone + Eq + Hash> Engine<A> {
     ///
     /// # Errors
     /// [`Refused::Throttled`] when the client sent too much (before any account is looked at);
-    /// [`Refused::Wrong`] for everything else that is not a correct password.
+    /// [`Refused::Wrong`] for everything else that is not a correct password, a login past
+    /// [`Config::login_failures`] without [`Typed::known_device`] included.
     pub fn password_step(
         &self,
         typed: Typed<'_>,
@@ -339,8 +440,14 @@ impl<A: Clone + Eq + Hash> Engine<A> {
             self.hasher.burn();
             return Err(Refused::Wrong);
         }
-        let pair = pair_key(typed.login, typed.client);
-        let open = self.pairs.check(&pair, now).is_ok();
+        let login = normalize(typed.login);
+        let pair = pair_key(&login, typed.client);
+        let pair_open = self.pairs.check(&pair, now).is_ok();
+        // A known device is not counted against the login and is not stopped by it: strangers cannot
+        // lock the owner's device out. Everyone else is counted before the password is looked at, so
+        // parallel guesses cannot pass the ceiling.
+        let login_open = typed.known_device || self.logins.check(&login, now).is_ok();
+        let open = pair_open && login_open;
         let short = typed.password.chars().count() <= MAX_PASSWORD_LEN;
         let known = found.and_then(|f| f.password_hash.map(|phc| (f.id, phc, f.account)));
         let (id, phc, account) = match known {
@@ -373,6 +480,13 @@ impl<A: Clone + Eq + Hash> Engine<A> {
             // Only a passkey sign-in answers this, never the password path; refuse if it ever does.
             Decision::PasswordlessOff => return Err(Refused::Wrong),
         };
+        // The password was right: only failures count, so give the counts back.
+        self.clients.refund(typed.client.as_str());
+        if typed.known_device {
+            self.logins.clear(&login);
+        } else {
+            self.logins.refund(&login);
+        }
         Ok(Passed { rehash, next })
     }
 
@@ -450,7 +564,7 @@ impl<A: Clone + Eq + Hash> Engine<A> {
     pub fn begin(
         &self,
         pending: &str,
-        client: &str,
+        client: &Client,
         now: OffsetDateTime,
     ) -> Result<Attempt<A>, Refused> {
         self.client_allowed(client, now)?;
