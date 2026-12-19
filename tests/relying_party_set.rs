@@ -227,6 +227,35 @@ fn a_set_reports_duplicates_and_bad_entries() {
     );
 }
 
+/// Keys of an RP ID that left the set no longer count, so their accounts look password-only: a problem
+/// while any row is left, and only then.
+#[test]
+fn readiness_reports_keys_of_a_retired_rp_id() {
+    let entries = [entry(A, &["https://a.example.com"])];
+    for (rows, expected) in [(1, vec![ProblemKind::KeysOfUnknownRpId]), (0, vec![])] {
+        let stored = [(Some("old.example.org"), rows)];
+        assert_eq!(
+            kinds(&SetInput {
+                stored_rows: &stored,
+                ..input(&entries, "https://a.example.com")
+            }),
+            expected,
+            "{rows}"
+        );
+    }
+}
+
+/// Only one trailing dot names the same host.
+#[test]
+fn readiness_strips_one_trailing_dot_only() {
+    let entries = [entry(A, &["https://a.example.com"])];
+    assert_eq!(kinds(&input(&entries, "https://a.example.com./")), vec![]);
+    assert_eq!(
+        kinds(&input(&entries, "https://a.example.com../")),
+        vec![ProblemKind::PublicUrlNotOneEntry]
+    );
+}
+
 #[test]
 fn readiness_counts_rows_per_rp_id() {
     let entries = [entry(A, &["https://a.example.com"])];
@@ -239,7 +268,11 @@ fn readiness_counts_rows_per_rp_id() {
     let got: Vec<ProblemKind> = report.problems().iter().map(|p| p.kind).collect();
     assert_eq!(
         got,
-        vec![ProblemKind::LegacyRpIdUnknown, ProblemKind::KeysWithoutRpId]
+        vec![
+            ProblemKind::LegacyRpIdUnknown,
+            ProblemKind::KeysWithoutRpId,
+            ProblemKind::KeysOfUnknownRpId
+        ]
     );
     let counts: Vec<_> = report
         .key_rows()

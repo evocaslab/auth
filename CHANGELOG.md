@@ -35,9 +35,14 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 - Breaking: `webauthn::Credential` has the new field `rp_id`, and a key is offered, excluded and accepted
   only under that RP ID; `second_factor::Enrolled` has the new field `webauthn_elsewhere`; `may_remove` takes
   a fourth argument `Option<&KeyRemoval>`; an exhaustive match on `sign_in::Next` needs `UseOtherAddress`.
-  __Migration__: once, as a schema migration, add a nullable `rp_id` column and
-  `UPDATE .. SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL` (read a remaining NULL as `""`: such
-  a row works nowhere), and make the column `NOT NULL` after the rollback window. An app with one relying
+  __Migration__: __before deploying__, once, as a schema migration, add a nullable `rp_id` column and run
+  `UPDATE .. SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL`; until then every existing key is
+  refused, in an app with a single `RelyingParty` too. Read a remaining NULL as `""` (such a key works nowhere,
+  but still counts as a factor in `key_counts`), run the `UPDATE` again after the rollout, and make the column
+  `NOT NULL` after the rollback window. Removing an RP ID from a set makes its keys dead and uncounted: an
+  account whose only factor was one of them signs in with the password alone (`Off`, `Optional`) or is asked to
+  enrol (`Required`), so move those users first; `check_set` reports leftover rows
+  (`ProblemKind::KeysOfUnknownRpId`). An app with one relying
   party passes `None` to `may_remove` and `webauthn_elsewhere: 0` (or `..Default::default()`).
 - Breaking: `Typed::client` is `&Client` (was `&str`), `Typed` has the new field `known_device`, `Engine::begin` takes
   `&Client`, and `Config` has the new fields `login_failures` and `login_window`. In `testkit`, `App::sign_in`,

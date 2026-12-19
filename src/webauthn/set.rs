@@ -153,35 +153,55 @@ impl RelyingPartySet {
         self.legacy_rp_id.as_deref()
     }
 
-    /// Count one user's rows (`CredentialStore::list`) as seen from `current`. Rows without an RP ID or of
-    /// one that left the set count nowhere.
+    /// The RP ID a row is counted under: its own, or for a row without one the legacy RP ID, else `""`.
+    fn counted_rp_id(&self, credential: &Credential) -> String {
+        let own = normalized_domain(&credential.rp_id);
+        match &self.legacy_rp_id {
+            Some(legacy) if own.is_empty() => legacy.clone(),
+            _ => own,
+        }
+    }
+
+    /// Count one user's rows (`CredentialStore::list`) as seen from `current`. A row without an RP ID counts
+    /// as one of the legacy RP ID, or without one as [`KeyCounts::elsewhere`]: it never reads as "no factor".
+    /// Rows of an RP ID that left the set count nowhere.
     #[must_use]
     pub fn key_counts(&self, current: &RelyingParty, credentials: &[Credential]) -> KeyCounts {
         let mut counts = KeyCounts::default();
         for credential in credentials {
-            if current.owns(credential) {
+            let rp_id = self.counted_rp_id(credential);
+            if rp_id == current.rp_id() {
                 counts.webauthn += 1;
                 counts.passkeys += usize::from(credential.discoverable);
-            } else if self.entry(&credential.rp_id).is_some() {
+            } else if rp_id.is_empty() || self.entry(&rp_id).is_some() {
                 counts.elsewhere += 1;
             }
         }
         counts
     }
 
-    /// One user's rows per RP ID of the set, for [`may_remove`](crate::second_factor::may_remove).
+    /// One user's rows per RP ID of the set, for [`may_remove`](crate::second_factor::may_remove). Rows
+    /// without an RP ID are read as in [`Self::key_counts`]; without a legacy RP ID they come last, under `""`.
     #[must_use]
     pub fn keys_per_rp_id(&self, credentials: &[Credential]) -> Vec<RpIdKeys<'_>> {
-        self.entries
+        let count = |rp_id| {
+            let own = || {
+                credentials
+                    .iter()
+                    .filter(|c| self.counted_rp_id(c) == rp_id)
+            };
+            RpIdKeys {
+                rp_id,
+                keys: own().count(),
+                passkeys: own().filter(|c| c.discoverable).count(),
+            }
+        };
+        let mut out: Vec<_> = self
+            .entries
             .iter()
-            .map(|e| {
-                let own = || credentials.iter().filter(|c| e.party.owns(c));
-                RpIdKeys {
-                    rp_id: e.party.rp_id(),
-                    keys: own().count(),
-                    passkeys: own().filter(|c| c.discoverable).count(),
-                }
-            })
-            .collect()
+            .map(|e| count(e.party.rp_id()))
+            .collect();
+        out.extend(Some(count("")).filter(|blank| blank.keys > 0));
+        out
     }
 }

@@ -109,17 +109,24 @@ it there themselves. That differs from the unknown-host answer, which anyone can
 Run once, as a schema migration, not at each startup:
 
 1. Add a nullable `rp_id` column.
-2. Before the RP ID configuration changes, fill every `NULL` with the value used until now. The set carries it as
-   `legacy_rp_id`; it stays an entry, so no key is enrolled again. The row cannot tell it, and a wrong value fails
-   closed.
-3. A remaining `NULL` reads as `""`, which matches no relying party. After a rollback, old code writes such rows; fill
-   them again.
+2. **Before deploying** the release that reads `rp_id`, fill every `NULL` with the value used until now. An app with a
+   single relying party needs this too: an unfilled key is refused. The set carries the value as `legacy_rp_id`; it
+   stays an entry, so no key is enrolled again. The row cannot tell it, and a wrong value fails closed.
+3. A remaining `NULL` reads as `""`, which matches no relying party. Old instances write such rows during a rolling
+   deploy or after a rollback; fill them again. Until then such a row still counts as a factor (of `legacy_rp_id` in
+   the counts when set, else elsewhere), so its account never looks password-only, and it is never the spare factor
+   that lets `may_remove` drop a usable key.
 4. Once the rollback window is over, make the column `NOT NULL`.
 
 `readiness::check_set` reports the rows per `rp_id`, `NULL` and unknown ones included. Changing an RP ID cannot convert
 a credential: it stays bound to the old one. Keep the old entry while the old keys are needed, let a signed-in user
 register under the new one, then retire the old, after looking at its count. A host under the old RP ID may serve either
 entry, but the set picks one per host, so plan such a move on its own.
+
+Trade-off of retiring an RP ID: its keys count nowhere, because counting dead keys would lock their owners out for good.
+The cost is that an account whose only factor was such a key signs in with the password alone (`Off`, `Optional`) or is
+asked to enrol (`Required`). So `check_set` makes any row of an unknown RP ID a problem
+(`ProblemKind::KeysOfUnknownRpId`) until those users have moved or the rows are deleted on purpose.
 
 ### Build steps
 

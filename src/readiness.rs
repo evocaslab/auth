@@ -93,6 +93,8 @@ pub enum ProblemKind {
     LegacyRpIdUnknown,
     /// Stored credential rows have no `rp_id`: they work nowhere until the migration fills them.
     KeysWithoutRpId,
+    /// Stored rows carry an RP id that no entry of the set has: they work nowhere and count as no factor.
+    KeysOfUnknownRpId,
 }
 
 /// One problem with a reason fit for a log or an admin screen (never contains a secret).
@@ -205,7 +207,7 @@ pub struct SetInput<'a> {
 }
 
 /// Run the checks of an app with several relying parties. Never fails: a bad setting is a [`Problem`].
-/// Rows of an RP id that is no longer in the set are counted ([`Report::key_rows`]) and are no problem.
+/// Rows of an RP id that is no longer in the set are a problem ([`ProblemKind::KeysOfUnknownRpId`]).
 #[must_use]
 pub fn check_set(input: &SetInput<'_>) -> Report {
     let mut report = Report::default();
@@ -334,6 +336,20 @@ fn count_rows(report: &mut Report, stored: &[(Option<&str>, u64)], rp_ids: &[Str
             ),
         );
     }
+    let unknown: u64 = report
+        .key_rows
+        .iter()
+        .filter(|r| r.rp_id.is_some() && !r.known)
+        .map(|r| r.rows)
+        .sum();
+    if unknown > 0 {
+        report.push(
+            ProblemKind::KeysOfUnknownRpId,
+            format!(
+                "{unknown} stored credential rows have an RP id of no entry; their users may look password-only"
+            ),
+        );
+    }
 }
 
 fn check_secrets_key(report: &mut Report, present: bool) {
@@ -347,7 +363,8 @@ fn check_secrets_key(report: &mut Report, present: bool) {
 
 /// A domain name as it is compared: lower case, no trailing dot.
 pub(crate) fn normalized_domain(name: &str) -> String {
-    name.trim().trim_end_matches('.').to_ascii_lowercase()
+    let name = name.trim();
+    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 
 fn check_public_url(report: &mut Report, input: &Input<'_>, rp_id: &str) {
@@ -432,7 +449,7 @@ fn host_of(url: &str) -> Option<String> {
     } else {
         host_port.split(':').next().unwrap_or_default()
     };
-    Some(host.trim_end_matches('.').to_ascii_lowercase())
+    Some(normalized_domain(host))
 }
 
 fn is_localhost(host: &str) -> bool {

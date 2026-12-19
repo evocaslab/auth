@@ -52,9 +52,11 @@
 //!
 //! 1. `ALTER TABLE credential ADD COLUMN rp_id TEXT;`
 //! 2. `UPDATE credential SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL;` (the set's
-//!    `legacy_rp_id`; keep that RP id as an entry).
-//! 3. Read a remaining NULL as `""`: it matches no relying party, so the row works nowhere. A rollback to the
-//!    previous release writes such rows; fill them again after it.
+//!    `legacy_rp_id`; keep that RP id as an entry). Run steps 1 and 2 **before** deploying this release, an app
+//!    with a single [`RelyingParty`] too: a key whose row has no RP id is refused until it is filled.
+//! 3. Read a remaining NULL as `""`: it matches no relying party, so the key works nowhere (it still counts
+//!    as a factor in [`RelyingPartySet::key_counts`]). Instances of the previous release write such rows, during
+//!    a rolling deploy or after a rollback; run the `UPDATE` again after it.
 //! 4. Once the rollback window is over, make the column `NOT NULL`.
 //!
 //! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included.

@@ -307,21 +307,29 @@ fn may_remove_key(
     key: &KeyRemoval<'_>,
 ) -> bool {
     let removed = normalized_domain(key.rp_id);
-    let Some(there) = key
+    let there = key
         .counts
         .iter()
-        .find(|c| normalized_domain(c.rp_id) == removed)
-    else {
+        .find(|c| normalized_domain(c.rp_id) == removed);
+    // A blank row with no `""` entry is counted under the legacy RP ID: guard it as a usable key.
+    if there.is_none() && !removed.is_empty() {
         return true;
-    };
-    if factor == Factor::Passkey && enrolled.passwordless && there.passkeys <= 1 {
+    }
+    if factor == Factor::Passkey && enrolled.passwordless && there.is_none_or(|c| c.passkeys <= 1) {
         return false;
     }
     if !matches!(policy, Policy::Required { .. }) {
         return true;
     }
-    let keys: usize = key.counts.iter().map(|c| c.keys).sum();
-    usize::from(enrolled.totp) + keys.saturating_sub(1) > 0
+    // Rows without an RP ID (`""`) work nowhere, so they are never the factor that is left.
+    let usable: usize = key
+        .counts
+        .iter()
+        .filter(|c| !c.rp_id.is_empty())
+        .map(|c| c.keys)
+        .sum();
+    let blank_entry = removed.is_empty() && there.is_some();
+    usize::from(enrolled.totp) + usable.saturating_sub(usize::from(!blank_entry)) > 0
 }
 
 #[cfg(test)]

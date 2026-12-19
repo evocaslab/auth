@@ -4,6 +4,9 @@
 
 use auth::Error;
 use auth::password::{Hasher, Params};
+use auth::second_factor::{
+    Account, Decision, Enrolled, Factor, KeyRemoval, Policy, decide, may_remove,
+};
 use auth::step_up::{self, Method, StepUp};
 use auth::webauthn::{
     CeremonyStaging, CeremonyStore, Credential, CredentialStaging, CredentialStore, MemoryStore,
@@ -897,6 +900,7 @@ fn the_set_finds_a_party_by_exact_host_only() {
         "a.example.com.evil.test",
         "a.example.com:x",
         "a.example.com@evil.test",
+        "a.example.com..",
     ] {
         assert_eq!(
             set.for_host(host).err(),
@@ -1044,6 +1048,116 @@ fn a_row_without_an_rp_id_is_usable_nowhere() {
         rp().start_authentication(&credentials, &mut stores.ceremonies, &user),
         Err(Error::NoCredentialForHost)
     );
+}
+
+/// A row without an RP ID (before the fill, or written by the previous release) must never read as "no
+/// factor": the password alone would sign in, or the user would be let enrol.
+#[test]
+fn a_row_without_an_rp_id_still_counts_as_a_factor() {
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let mut row = enrol_at(&mut stores, &rp(), ORIGIN, &user, &Key::new(1));
+    row.rp_id = String::new();
+    let rows = [row];
+    let entries = || vec![party(A_RP, A_ORIGIN), party(B_RP, B_ORIGIN)];
+    let required = Policy::Required {
+        since: now() - Duration::days(30),
+        grace: Duration::ZERO,
+    };
+
+    for legacy in [None, Some(A_RP)] {
+        let set = RelyingPartySet::new(entries(), legacy).unwrap();
+        for host in [A_RP, B_RP] {
+            let counts = set.key_counts(set.for_host(host).unwrap(), &rows);
+            let here = legacy == Some(host);
+            assert_eq!(
+                (counts.webauthn, counts.passkeys, counts.elsewhere),
+                (usize::from(here), usize::from(here), usize::from(!here)),
+                "{legacy:?} {host}"
+            );
+            let account = Account {
+                created_at: now() - Duration::days(30),
+                enrolled: Enrolled {
+                    webauthn: counts.webauthn,
+                    passkeys: counts.passkeys,
+                    webauthn_elsewhere: counts.elsewhere,
+                    ..Enrolled::default()
+                },
+            };
+            for policy in [Policy::Optional, required] {
+                let expected = if here {
+                    Decision::Challenge(vec![Factor::WebAuthn])
+                } else {
+                    Decision::UseOtherAddress
+                };
+                assert_eq!(
+                    decide(policy, &account, now()),
+                    expected,
+                    "{legacy:?} {host}"
+                );
+            }
+        }
+    }
+}
+
+/// A row without an RP ID is never the spare that lets the last usable key be removed.
+#[test]
+fn a_row_without_an_rp_id_is_no_spare_for_removal() {
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let real = enrol_at(&mut stores, &rp(), ORIGIN, &user, &Key::new(1));
+    let mut blank = real.clone();
+    blank.rp_id = String::new();
+    let mut a = real.clone();
+    a.rp_id = A_RP.to_owned();
+    let rows = [a, blank];
+    let required = Policy::Required {
+        since: now(),
+        grace: Duration::ZERO,
+    };
+
+    let legacy = RelyingPartySet::new(vec![party(A_RP, A_ORIGIN)], Some(A_RP)).unwrap();
+    let got: Vec<_> = legacy
+        .keys_per_rp_id(&rows)
+        .iter()
+        .map(|k| (k.rp_id, k.keys, k.passkeys))
+        .collect();
+    assert_eq!(got, vec![(A_RP, 2, 2)]);
+    // There the blank row is a key of the legacy RP ID, so removing the last one is refused like any other.
+    let only = [rows[1].clone()];
+    let only = legacy.keys_per_rp_id(&only);
+    let key = KeyRemoval {
+        rp_id: "",
+        counts: &only,
+    };
+    let one = Enrolled {
+        webauthn: 1,
+        passkeys: 1,
+        ..Enrolled::default()
+    };
+    assert!(!may_remove(required, &one, Factor::WebAuthn, Some(&key)));
+
+    let set = two_hosts();
+    let counts = set.keys_per_rp_id(&rows);
+    let got: Vec<_> = counts.iter().map(|k| (k.rp_id, k.keys)).collect();
+    assert_eq!(got, vec![(A_RP, 1), (B_RP, 0), ("", 1)]);
+    let enrolled = Enrolled {
+        webauthn: 1,
+        passkeys: 1,
+        webauthn_elsewhere: 1,
+        ..Enrolled::default()
+    };
+    for rp_id in [A_RP, ""] {
+        let key = KeyRemoval {
+            rp_id,
+            counts: &counts,
+        };
+        assert_eq!(
+            may_remove(required, &enrolled, Factor::WebAuthn, Some(&key)),
+            rp_id.is_empty(),
+            "{rp_id:?}"
+        );
+    }
 }
 
 #[test]
