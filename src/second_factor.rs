@@ -16,6 +16,8 @@
 //! - `Required` gives a user without a primary factor [`Policy::Required::grace`] after the later
 //!   of the policy start and the account creation, then blocks until one is enrolled.
 //! - [`may_remove`] refuses to remove the last primary factor under `Required`.
+//! - A user whose only primary factor is a key of another RP ID ([`Enrolled::webauthn_elsewhere`]) gets
+//!   [`Decision::UseOtherAddress`]: no session and no empty challenge.
 //!
 //! Passwordless passkeys (opt-in, `webauthn`): a user may turn passwordless sign-in on only with at
 //! least [`MIN_PASSKEYS_FOR_PASSWORDLESS`] passkeys enrolled ([`Enrolled::may_enable_passwordless`]), so
