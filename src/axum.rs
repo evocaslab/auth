@@ -81,6 +81,10 @@ impl std::error::Error for AuthenticateError {}
 /// service, used as the middleware state.
 pub trait SessionAuthority: Clone + Send + Sync + 'static {
     /// The app's session (user id, step-up flag, ...); cached in the request extensions.
+    ///
+    /// The cache is keyed by the authority type, so two authorities may share a session type. Two
+    /// instances of one type share the cache: when they back different session stores, give each its
+    /// own type (a newtype).
     type Session: Clone + Send + Sync + 'static;
 
     /// Name of the session cookie.
@@ -105,7 +109,13 @@ pub trait SessionAuthority: Clone + Send + Sync + 'static {
     fn stepped_up(session: &Self::Session) -> bool;
 }
 
-/// Resolve the session cookie of a request against the authority; cached in the request extensions.
+/// The cache entry in the request extensions, keyed by the authority: one authority's session never
+/// passes for another's, even when both use one session type.
+#[derive(Clone)]
+struct Resolved<A: SessionAuthority>(A::Session);
+
+/// Resolve the session cookie of a request against the authority; cached per authority type in the
+/// request extensions. Only [`require_auth`] puts the bare [`SessionAuthority::Session`] there.
 ///
 /// # Errors
 ///
@@ -115,7 +125,7 @@ pub async fn resolve_session<A: SessionAuthority>(
     parts: &mut Parts,
     authority: &A,
 ) -> Result<A::Session, AuthRejection> {
-    if let Some(cached) = parts.extensions.get::<A::Session>() {
+    if let Some(Resolved(cached)) = parts.extensions.get::<Resolved<A>>() {
         return Ok(cached.clone());
     }
     let jar = CookieJar::from_headers(&parts.headers);
@@ -127,7 +137,7 @@ pub async fn resolve_session<A: SessionAuthority>(
         .await
         .map_err(|_| AuthRejection::Internal)?
         .ok_or(AuthRejection::Unauthenticated)?;
-    parts.extensions.insert(session.clone());
+    parts.extensions.insert(Resolved::<A>(session.clone()));
     Ok(session)
 }
 
@@ -154,7 +164,9 @@ pub async fn require_auth<A: SessionAuthority>(
 ) -> Response {
     let (mut parts, body) = request.into_parts();
     match resolve_session(&mut parts, &authority).await {
-        Ok(_) => {
+        Ok(session) => {
+            // For the handlers behind this gate (`Extension<A::Session>`).
+            parts.extensions.insert(session);
             let value = CookieJar::from_headers(&parts.headers)
                 .get(A::COOKIE_NAME)
                 .map(|c| c.value().to_owned());
