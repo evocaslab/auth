@@ -12,6 +12,19 @@ their own framework and storage. It is part of [evocaslab](https://github.com/ev
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
+## In plain words
+
+Every web app needs a login screen, and it is easy to get the security details wrong—like storing passwords safely,
+slowing down guessers, or checking a second step. `auth` gives Rust apps tested building blocks for logins: password
+hashing, authenticator codes, recovery codes, passkeys and security keys, session timeouts, and rate limits. It does
+not take over your web framework or database; it handles the security math and rules while your app stores the data.
+Use it when you are building a Rust web app and want reliable login and second-factor rules without rebuilding them from
+scratch.
+
+For example, when someone signs in, your app passes the password attempt to `auth`, which checks it and tells your app
+whether to open a session, ask for a second factor like an authenticator code or security key, or block repeated wrong
+tries.
+
 ## Install
 
 From [crates.io](https://crates.io/crates/evocaslab-auth), for versions published there (the first is 0.10.0):
@@ -169,7 +182,8 @@ just release X.Y.Z        # maintainers: on a clean main with a green gate, tag 
 [rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
 the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
 `PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
-creates the GitHub release. For an existing tag:
+creates the GitHub release. `release.yml` then sets its notes to the version's `CHANGELOG.md` section
+(`scripts/release/notes.sh`), and refuses the release before publishing when there is none. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
