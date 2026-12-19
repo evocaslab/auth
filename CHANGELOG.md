@@ -69,6 +69,9 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
   checking its own cookie.
 - `secret::Key::from_file` and `key_ring::KeyRing::load` checked the file mode by path and read by path again; they now
   open once and check and read that handle.
+- The XChaCha20-Poly1305 cipher now wipes its own copy of the key when dropped (the `zeroize` feature).
+- `key_ring::create_file` gives each call its own staged file: two threads creating one path could make one fail or
+  remove the other's staged file.
 
 ## [0.12.0] - 2026-12-14
 
