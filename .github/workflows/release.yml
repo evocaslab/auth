@@ -1,5 +1,5 @@
 # On a version tag (cut by `just release <version>`): check that the tag equals the Cargo.toml version and is on main,
-# create a GitHub release with generated notes and, only when the repo variable PUBLISH_CRATES is `true`, publish the
+# create a GitHub release from CHANGELOG.md and, only when the repo variable PUBLISH_CRATES is `true`, publish the
 # crate to crates.io from the environment `crates-io`. Without the variable the publish job is skipped.
 # Run it again for an existing tag: `gh workflow run release.yml --ref vX.Y.Z`. No cache here, so a poisoned cache
 # cannot reach a release.
@@ -38,13 +38,50 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
-      - name: Create the release if it does not exist
+      - name: Create or update the release from CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
+          ver="${TAG#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="$ver" '
+            /^## / {
+              if (in_section) exit
+              line = $0
+              sub(/^## /, "", line)
+              sub(/[[:space:]].*$/, "", line)
+              if (line == ver || line == "[" ver "]") {
+                in_section = 1
+                next
+              }
+            }
+            in_section && /^\[[^\]]+\]:[[:space:]]/ { exit }
+            in_section {
+              if ($0 ~ /^[[:space:]]*$/) {
+                if (started) buf = buf "\n"
+              } else {
+                if (started && buf != "") printf "%s", buf
+                buf = ""
+                started = 1
+                print
+              }
+            }
+          ' CHANGELOG.md > "$notes"
+          if [ ! -s "$notes" ]; then
+            echo "CHANGELOG.md has no non-empty section for ${ver}" >&2
+            exit 1
+          fi
+          prev="$(git tag --merged "$TAG" --list 'v*' --sort=-v:refname | grep -vxF "$TAG" | head -n 1 || true)"
+          if [ -n "$prev" ]; then
+            printf '\nFull Changelog: https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$TAG" >> "$notes"
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$notes" --verify-tag
+          fi
 
   publish:
     needs: release
