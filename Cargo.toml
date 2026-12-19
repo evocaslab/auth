@@ -33,6 +33,9 @@ oidc = ["dep:openidconnect", "dep:chrono", "dep:serde", "dep:serde_json"]
 # Attack checks an app runs against its own sign-in routes (`testkit`); no dependencies. Enable it in
 # `[dev-dependencies]` only.
 testkit = []
+# Generic pure access evaluator (`access`: `Directory`, `Membership`, `Rights`, `Place`, `Scope`, delegation,
+# and `access::laws`); no dependencies.
+access = []
 
 [dependencies]
 argon2 = "0.6.0"
@@ -95,6 +98,10 @@ required-features = ["oidc"]
 [[test]]
 name = "testkit"
 required-features = ["testkit"]
+
+[[test]]
+name = "access"
+required-features = ["access"]
 
 [[example]]
 name = "second_factor"

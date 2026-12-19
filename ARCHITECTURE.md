@@ -60,6 +60,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | `oidc` | the `oidc` module: OpenID Connect relying party (PKCE, `state`, `nonce`, ID token checks, step-up by `max_age`) | `openidconnect`, `chrono`, `serde`, `serde_json` |
 | `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
 | `testkit` | the `testkit` module: attack checks an app runs against its own sign-in routes | nothing |
+| `access` | the `access` module: generic pure access evaluator (`Directory`, `Membership`, `Rights`, `Place`, `Scope`, delegation) and `laws` test kit | nothing |
 
 Flows and states: [sign-in](docs/architecture/flows/sign-in.md), [passkey ceremonies](docs/architecture/flows/passkey.md),
 [step-up](docs/architecture/flows/step-up.md), [second-factor states](docs/architecture/second-factor.md). No generated
@@ -87,6 +88,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text; no storage, no clock, pure |
+| `src/access.rs` | feature `access`: generic pure access evaluator over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, `may_manage_user`) and `laws` test kit |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
@@ -103,6 +105,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
 | `tests/session_cap.rs` | the cap's laws, one test each, over every cap and class |
+| `tests/access.rs` | feature `access`: the six `access::laws` over a sample `Action` catalogue, plus admin/cap and cycle checks |
 | `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
 | `tests/key_ring.rs` | key ring: file format and mode, never replaced, redacted `Debug`, wrap and value round trip, and a stored value made before the move |
 | `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
@@ -165,7 +168,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `sealed`, `key_ring`, `random`, `hmac`, `error` | user, password, secret, sealed item, key ring |
 | factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
-| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `axum` | token, session, session cap, e-mail link, known device, mail |
+| sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `access`, `axum` | token, session, session cap, access, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
 <!-- context-map:end -->
 
@@ -179,6 +182,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | token | 256-bit opaque value (`token::Token`) of 64 lower-case hex characters; only its digest is stored | the session cookie, a one-time link or a pending login: the app decides which and how long it lives |
 | session | not a type: the library never keeps one; `session` only judges the two times of one (`session::Times`) | the app's signed-in state, its store, its limits and the cleanup job |
 | session cap | `session_cap::Cap`: the permission classes one session may use; access is the user's rights ∩ cap, it only narrows | the nullable session column, the class of each permission, the chooser and the banner |
+| access | `access` (`Action`, `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`): pure role/group/subtree evaluator and delegation checks ("grant only what you hold"); `access::laws` is its law test kit | the app's `Action` enum, the tenant's stored roles/groups/place tree, and the per-tenant lock |
 | idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
 | sealed item | `sealed::Sealed`: content under its own data key, the data key wrapped under the master key, bound to a `sealed::Context` of ids | an uploaded file or other large private value and its row |
 | key ring | `key_ring::KeyRing`: the key-encryption keys, newest first; the newest wraps data keys, the older ones open what a rotation has not reached | the key file's path, the record layout, the labels and the rotation job |

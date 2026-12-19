@@ -10,6 +10,11 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- Feature `access` (no dependencies): generic pure access evaluator (`access`: `Action` trait with `name`, `parse`,
+  `has_place`, `class`; `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, and delegation checks
+  `may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`) and `access::laws` test kit
+  (default deny, unknown names grant nothing, order-free union, more roles never remove a right, subtree scope
+  inheritance, delegation never exceeds the caller).
 - `webauthn::RelyingPartySet` and `KeyCounts`: passkeys for one app reached at several hosts, one relying
   party per RP ID, picked by the request's host (`Error::UnknownHost`, `Error::NoCredentialForHost`,
   `PasswordlessError::OtherRelyingParty`). `RelyingParty::rp_id()`. `readiness::check_set` checks a set and
