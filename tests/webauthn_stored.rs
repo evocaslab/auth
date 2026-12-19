@@ -69,6 +69,7 @@ fn row(name: &str) -> (Credential, Authenticator) {
         created_at: now(),
         last_used_at: None,
         discoverable: discoverable.parse().unwrap(),
+        rp_id: RP_ID.to_owned(),
     };
     (credential, authenticator)
 }
@@ -614,10 +615,17 @@ fn a_stored_credential_refuses_a_foreign_signature_origin_and_rp_id() {
         .unwrap()
         .with_origins(&[ORIGIN])
         .unwrap();
-    let options = start_login(&mut stores, &other);
+    // The row claims that RP id, so the filter lets it through and the signature check has to refuse.
+    let forged = Credential {
+        rp_id: "other.example".to_owned(),
+        ..credential.clone()
+    };
+    let mut claimed = Stores::holding(&forged);
+    let options = start_login(&mut claimed, &other);
     let response = key.assert(&options, counter, handle, UP);
-    let result = finish_login(&mut stores, &other, &owner(), &response);
+    let result = finish_login(&mut claimed, &other, &owner(), &response);
     assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
+    assert_eq!(claimed.stored(&credential.id), forged);
     assert_eq!(stores.stored(&credential.id), credential);
 }
 

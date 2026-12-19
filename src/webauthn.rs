@@ -42,13 +42,32 @@
 //! `SELECT hex(substr(public_key, 1, 1)), count(*) FROM credential GROUP BY 1`). Older versions of this
 //! crate cannot read the current encoding.
 //!
+//! # Several relying parties
+//!
+//! A credential works only under the RP ID it was registered with ([`Credential::rp_id`]), and a
+//! [`RelyingParty`] offers, excludes and accepts only its own rows. An app reached at several hosts builds a
+//! [`RelyingPartySet`] and takes the party of each request with [`RelyingPartySet::for_host`].
+//!
+//! Migration of an existing table, once, as a schema migration (not at every start):
+//!
+//! 1. `ALTER TABLE credential ADD COLUMN rp_id TEXT;`
+//! 2. `UPDATE credential SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL;` (the set's
+//!    `legacy_rp_id`; keep that RP id as an entry).
+//! 3. Read a remaining NULL as `""`: it matches no relying party, so the row works nowhere. A rollback to the
+//!    previous release writes such rows; fill them again after it.
+//! 4. Once the rollback window is over, make the column `NOT NULL`.
+//!
+//! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included.
+//!
 //! Flow: `start_registration` -> browser `navigator.credentials.create()` -> `finish_registration`;
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
 //! `examples/second_factor.rs`.
 
+mod set;
 mod staging;
 mod stored;
 
+pub use set::{KeyCounts, RelyingPartySet};
 pub use staging::{CeremonyStaging, CredentialStaging, NewCeremony, StateUpdate};
 
 use std::collections::HashMap;
@@ -70,6 +89,7 @@ use webauthn_rs_core::proto::{
     UserVerificationPolicy,
 };
 
+use crate::readiness::normalized_domain;
 use crate::{Error, Result};
 
 /// Bytes in a [`UserHandle`] (the spec's recommended size).
@@ -142,6 +162,10 @@ pub struct Credential {
     /// A discoverable (resident) passkey registered with user verification required, which may sign
     /// in without a password; `false` for a second-factor key.
     pub discoverable: bool,
+    /// The RP ID it was registered under; no other relying party can use it. Stored in its own column;
+    /// `""` for a row that has none, which works nowhere ([several relying
+    /// parties](self#several-relying-parties)).
+    pub rp_id: String,
 }
 
 impl Credential {
@@ -366,6 +390,9 @@ pub enum PasswordlessError {
     UnsupportedCredential,
     /// The authenticator did not verify the user (no PIN or biometric): possession alone is refused.
     UserVerificationMissing,
+    /// The passkey is registered under another RP ID (the account exists; this address cannot use the
+    /// passkey). Do not tell the browser that the credential is unknown: it would delete a good passkey.
+    OtherRelyingParty,
     /// The signature counter did not grow: a cloned authenticator.
     CounterRegression,
     /// Any other refusal (malformed or expired ceremony, bad signature, wrong origin, a parallel login
@@ -384,6 +411,9 @@ impl Display for PasswordlessError {
             }
             Self::UserVerificationMissing => {
                 f.write_str("passwordless refused: user verification missing")
+            }
+            Self::OtherRelyingParty => {
+                f.write_str("passwordless refused: passkey of another relying party")
             }
             Self::CounterRegression => f.write_str("passwordless refused: counter did not grow"),
             Self::Refused(why) => write!(f, "passwordless refused: {why}"),
@@ -426,6 +456,10 @@ struct Pending<T> {
     owner: Option<Vec<u8>>,
     /// The credential ids a second-factor ceremony asked for.
     allowed: Vec<Vec<u8>>,
+    /// The RP ID the ceremony was started under; absent in one started by the previous release (the signed
+    /// RP ID hash is still checked).
+    #[serde(default)]
+    rp_id: Option<String>,
     /// The library's own state: challenge and policy.
     state: T,
 }
@@ -464,16 +498,15 @@ fn put_pending<S: CeremonyStore, T: Serialize>(
     ceremonies: &mut S,
     tag: u8,
     challenge: &[u8],
-    owner: Option<&UserHandle>,
-    allowed: Vec<Vec<u8>>,
-    state: T,
+    pending: PendingParts<'_, T>,
 ) -> Result<()> {
     let expires = unix_now().saturating_add(CEREMONY.as_secs());
     let pending = Pending {
         expires,
-        owner: owner.map(|u| u.as_bytes().to_vec()),
-        allowed,
-        state,
+        owner: pending.owner.map(|u| u.as_bytes().to_vec()),
+        allowed: pending.allowed,
+        rp_id: Some(pending.rp_id.to_owned()),
+        state: pending.state,
     };
     let mut bytes = vec![tag];
     bytes.extend(serde_json::to_vec(&pending).map_err(refused)?);
@@ -486,10 +519,19 @@ fn put_pending<S: CeremonyStore, T: Serialize>(
         .map_err(store_failed)
 }
 
-/// Take the pending ceremony the browser's challenge names (single use), of this kind, not expired.
+/// What [`put_pending`] stores besides the expiry.
+struct PendingParts<'a, T> {
+    owner: Option<&'a UserHandle>,
+    allowed: Vec<Vec<u8>>,
+    rp_id: &'a str,
+    state: T,
+}
+
+/// Take the pending ceremony the browser's challenge names (single use), of this kind and RP ID, not expired.
 fn take_pending<S: CeremonyStore, T: DeserializeOwned>(
     ceremonies: &mut S,
     tag: u8,
+    rp_id: &str,
     client_data_json: &[u8],
     wrong_kind: &str,
 ) -> Result<Pending<T>> {
@@ -505,6 +547,13 @@ fn take_pending<S: CeremonyStore, T: DeserializeOwned>(
         serde_json::from_slice(body).map_err(|_| refused("ceremony state is corrupt"))?;
     if unix_now() > pending.expires {
         return Err(refused("ceremony expired"));
+    }
+    if pending
+        .rp_id
+        .as_deref()
+        .is_some_and(|started| normalized_domain(started) != rp_id)
+    {
+        return Err(refused("ceremony belongs to another relying party"));
     }
     // No framed ceremonies. The library does not refuse `crossOrigin` at login, so this is the check.
     if client.cross_origin == Some(true) || client.unknown_keys.contains_key("topOrigin") {
@@ -637,17 +686,33 @@ impl RelyingParty {
         Ok(self)
     }
 
+    /// The RP ID as stored with each key and compared: lower case, no trailing dot.
+    #[must_use]
+    pub fn rp_id(&self) -> &str {
+        self.id.strip_suffix('.').unwrap_or(&self.id)
+    }
+
+    /// Whether the row was registered under this RP ID.
+    fn owns(&self, credential: &Credential) -> bool {
+        normalized_domain(&credential.rp_id) == self.rp_id()
+    }
+
+    fn allowed_origins(&self) -> Result<Vec<Url>> {
+        if self.origins.is_empty() {
+            Ok(vec![
+                Url::parse(&format!("https://{}", self.id)).map_err(refused)?,
+            ])
+        } else {
+            Ok(self.origins.clone())
+        }
+    }
+
     /// The protocol checks, configured: exact origins, no subdomain or port wildcards.
     fn core(&self) -> Result<WebauthnCore> {
-        let origins = if self.origins.is_empty() {
-            vec![Url::parse(&format!("https://{}", self.id)).map_err(refused)?]
-        } else {
-            self.origins.clone()
-        };
         Ok(WebauthnCore::new_unsafe_experts_only(
             &self.id,
             &self.id,
-            origins,
+            self.allowed_origins()?,
             CEREMONY,
             Some(false),
             Some(false),
@@ -711,7 +776,7 @@ impl RelyingParty {
         }
         // An unsupported row is not excluded, so that the same authenticator can be enrolled again.
         let mut existing = credentials.list(user.handle).map_err(store_failed)?;
-        existing.retain(|c| !is_unsupported(c));
+        existing.retain(|c| self.owns(c) && !is_unsupported(c));
         let exclude = existing
             .iter()
             .map(descriptor)
@@ -775,13 +840,17 @@ impl RelyingParty {
         } else {
             TAG_REGISTRATION
         };
+        let pending = PendingParts {
+            owner: Some(user.handle),
+            allowed: Vec::new(),
+            rp_id: self.rp_id(),
+            state,
+        };
         put_pending(
             ceremonies,
             tag,
             challenge.public_key.challenge.as_slice(),
-            Some(user.handle),
-            Vec::new(),
-            state,
+            pending,
         )?;
         serde_json::to_string(&options).map_err(refused)
     }
@@ -872,6 +941,7 @@ impl RelyingParty {
         let pending: Pending<RegistrationState> = take_pending(
             ceremonies,
             tag,
+            self.rp_id(),
             answer.credential.response.client_data_json.as_slice(),
             "not a registration ceremony of this kind",
         )?;
@@ -902,6 +972,7 @@ impl RelyingParty {
             created_at: now,
             last_used_at: None,
             discoverable: passkey,
+            rp_id: self.rp_id().to_owned(),
         };
         if !credentials.insert(&credential).map_err(store_failed)? {
             return Err(refused("credential already registered"));
@@ -919,8 +990,9 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
-    /// [`Error::WebAuthn`] if the user has no credential, [`Error::UnsupportedCredential`] if every one
-    /// of them is, [`Error::Store`] if a store failed.
+    /// [`Error::WebAuthn`] if the user has no credential, [`Error::NoCredentialForHost`] if none is of
+    /// this RP ID, [`Error::UnsupportedCredential`] if every one of those is, [`Error::Store`] if a store
+    /// failed.
     pub fn start_authentication<C, S>(
         &self,
         credentials: &C,
@@ -935,7 +1007,11 @@ impl RelyingParty {
         if stored.is_empty() {
             return Err(refused("user has no credential"));
         }
-        let usable: Vec<Credential> = stored.into_iter().filter(|c| !is_unsupported(c)).collect();
+        let own: Vec<Credential> = stored.into_iter().filter(|c| self.owns(c)).collect();
+        if own.is_empty() {
+            return Err(Error::NoCredentialForHost);
+        }
+        let usable: Vec<Credential> = own.into_iter().filter(|c| !is_unsupported(c)).collect();
         if usable.is_empty() {
             return Err(Error::UnsupportedCredential);
         }
@@ -977,13 +1053,17 @@ impl RelyingParty {
             .map_err(refused)?;
         let mut options = serde_json::to_value(&challenge.public_key).map_err(refused)?;
         options["allowCredentials"] = Value::Array(allow);
+        let pending = PendingParts {
+            owner,
+            allowed,
+            rp_id: self.rp_id(),
+            state,
+        };
         put_pending(
             ceremonies,
             tag,
             challenge.public_key.challenge.as_slice(),
-            owner,
-            allowed,
-            state,
+            pending,
         )?;
         serde_json::to_string(&options).map_err(refused)
     }
@@ -1050,6 +1130,7 @@ impl RelyingParty {
         let pending: Pending<AuthenticationState> = take_pending(
             ceremonies,
             TAG_AUTHENTICATION,
+            self.rp_id(),
             assertion.response.client_data_json.as_slice(),
             "not an authentication ceremony",
         )?;
@@ -1066,7 +1147,7 @@ impl RelyingParty {
         if is_unsupported(&stored) {
             return Err(Error::UnsupportedCredential);
         }
-        if !pending.allowed.contains(&stored.id) {
+        if !(self.owns(&stored) && pending.allowed.contains(&stored.id)) {
             return Err(refused("credential was not asked for"));
         }
         // A non-discoverable key may send no handle; one it sends must name the owner.
@@ -1141,6 +1222,7 @@ impl RelyingParty {
         let pending: Pending<AuthenticationState> = take_pending(
             ceremonies,
             TAG_PASSWORDLESS,
+            self.rp_id(),
             assertion.response.client_data_json.as_slice(),
             "not a passwordless ceremony",
         )?;
@@ -1151,6 +1233,9 @@ impl RelyingParty {
         let claimed = assertion.response.user_handle.as_deref();
         if claimed != Some(stored.user.as_bytes().as_slice()) {
             return Err(PasswordlessError::UserHandleMismatch);
+        }
+        if !self.owns(&stored) {
+            return Err(PasswordlessError::OtherRelyingParty);
         }
         if !stored.discoverable {
             return Err(PasswordlessError::NotAPasskey);
@@ -1219,6 +1304,16 @@ mod tests {
                 OffsetDateTime::UNIX_EPOCH,
             )
             .unwrap_err()
+    }
+
+    /// A ceremony stored by the previous release has no `rp_id`: it still reads, so a rolling deploy
+    /// does not break the sign-ins in flight.
+    #[test]
+    fn a_ceremony_stored_without_an_rp_id_still_reads() {
+        let old = br#"{"expires":1,"owner":null,"allowed":[],"state":null}"#;
+        let pending: Pending<Option<u8>> = serde_json::from_slice(old).unwrap();
+        assert_eq!(pending.rp_id, None);
+        assert_eq!(pending.expires, 1);
     }
 
     #[test]

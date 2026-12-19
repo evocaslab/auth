@@ -10,6 +10,12 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `webauthn::RelyingPartySet` and `KeyCounts`: passkeys for one app reached at several hosts, one relying
+  party per RP ID, picked by the request's host (`Error::UnknownHost`, `Error::NoCredentialForHost`,
+  `PasswordlessError::OtherRelyingParty`). `RelyingParty::rp_id()`. `readiness::check_set` checks a set and
+  reports the key rows per `rp_id`. See decision 0003.
+- `second_factor::{KeyRemoval, RpIdKeys}`, `Decision::UseOtherAddress`, `sign_in::Next::UseOtherAddress`: a
+  user whose only factor is a key of another RP ID gets no session and no empty challenge.
 - `sign_in::Client`: who sent a request, as the engine's per-client limits see it. `Client::from_ip` masks IPv6 to its
   `/64` (and reads an IPv4-mapped address as IPv4); `Client::from_trusted_header` takes the address text the trusted
   proxy appended and refuses empty, whitespace-only, over-long and non-IP text with the new `Error::Client`. There is no
@@ -26,6 +32,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: `webauthn::Credential` has the new field `rp_id`, and a key is offered, excluded and accepted
+  only under that RP ID; `second_factor::Enrolled` has the new field `webauthn_elsewhere`; `may_remove` takes
+  a fourth argument `Option<&KeyRemoval>`; an exhaustive match on `sign_in::Next` needs `UseOtherAddress`.
+  __Migration__: once, as a schema migration, add a nullable `rp_id` column and
+  `UPDATE .. SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL` (read a remaining NULL as `""`: such
+  a row works nowhere), and make the column `NOT NULL` after the rollback window. An app with one relying
+  party passes `None` to `may_remove` and `webauthn_elsewhere: 0` (or `..Default::default()`).
 - Breaking: `Typed::client` is `&Client` (was `&str`), `Typed` has the new field `known_device`, `Engine::begin` takes
   `&Client`, and `Config` has the new fields `login_failures` and `login_window`. In `testkit`, `App::sign_in`,
   `second_step`, `enrol_factor` and `change_factors` take `&Client`; `Rule` has the new variant `LoginCeiling`.

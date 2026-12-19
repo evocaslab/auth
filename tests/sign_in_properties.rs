@@ -153,7 +153,9 @@ impl Model {
         };
         let pending = match passed.next {
             Next::SecondFactor { pending, .. } | Next::Enrol { pending } => pending,
-            Next::SignedIn { .. } => panic!("{}: signed in without a factor", self.at),
+            Next::SignedIn { .. } | Next::UseOtherAddress => {
+                panic!("{}: signed in without a factor", self.at)
+            }
         };
         self.tokens.push(Token {
             text: pending.to_string(),

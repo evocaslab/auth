@@ -1278,8 +1278,8 @@ mod second_factor_policy {
     #[test]
     fn the_last_primary_factor_cannot_be_removed_under_required() {
         let policy = required(30, 14);
-        assert!(!may_remove(policy, &key(), Factor::WebAuthn));
-        assert!(!may_remove(policy, &totp(), Factor::Totp));
+        assert!(!may_remove(policy, &key(), Factor::WebAuthn, None));
+        assert!(!may_remove(policy, &totp(), Factor::Totp, None));
         assert!(may_remove(
             policy,
             &Enrolled {
@@ -1288,9 +1288,10 @@ mod second_factor_policy {
                 recovery_codes: 0,
                 ..Enrolled::default()
             },
-            Factor::WebAuthn
+            Factor::WebAuthn,
+            None
         ));
-        assert!(may_remove(Policy::Optional, &key(), Factor::WebAuthn));
+        assert!(may_remove(Policy::Optional, &key(), Factor::WebAuthn, None));
     }
 }
 
@@ -1327,12 +1328,14 @@ mod passwordless_passkeys {
         assert!(!may_remove(
             Policy::Optional,
             &account(1, true).enrolled,
-            Factor::Passkey
+            Factor::Passkey,
+            None
         ));
         assert!(may_remove(
             Policy::Optional,
             &account(2, true).enrolled,
-            Factor::Passkey
+            Factor::Passkey,
+            None
         ));
     }
 

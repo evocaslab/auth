@@ -3,9 +3,11 @@
 #![cfg(feature = "webauthn")]
 
 use auth::Error;
+use auth::password::{Hasher, Params};
+use auth::step_up::{self, Method, StepUp};
 use auth::webauthn::{
-    CeremonyStaging, CeremonyStore, CredentialStaging, CredentialStore, MemoryStore, Passwordless,
-    PasswordlessError, RelyingParty, UserHandle, UserInfo,
+    CeremonyStaging, CeremonyStore, Credential, CredentialStaging, CredentialStore, MemoryStore,
+    Passwordless, PasswordlessError, RelyingParty, RelyingPartySet, UserHandle, UserInfo,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -13,7 +15,7 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 const RP_ID: &str = "example.com";
 const ORIGIN: &str = "https://example.com";
@@ -22,10 +24,11 @@ fn now() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap()
 }
 
-/// A security key: one P-256 key pair and an id.
+/// A security key: one P-256 key pair and an id, answering for one RP ID.
 struct Key {
     signing: SigningKey,
     id: Vec<u8>,
+    rp_id: &'static str,
 }
 
 impl Key {
@@ -33,7 +36,14 @@ impl Key {
         Self {
             signing: SigningKey::from_slice(&[seed; 32]).unwrap(),
             id: vec![seed; 32],
+            rp_id: RP_ID,
         }
+    }
+
+    /// The same key, hashing another RP ID into its authenticator data.
+    fn at(mut self, rp_id: &'static str) -> Self {
+        self.rp_id = rp_id;
+        self
     }
 
     fn client_data(kind: &str, options: &Value, origin: &str) -> Vec<u8> {
@@ -64,7 +74,7 @@ impl Key {
     /// Like [`Self::register`] with chosen authenticator-data flags (`0x45`: user verified too).
     fn register_with(&self, options: &str, origin: &str, flags: u8) -> String {
         let options: Value = serde_json::from_str(options).unwrap();
-        let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
+        let mut auth_data = Sha256::digest(self.rp_id.as_bytes()).to_vec();
         auth_data.push(flags); // user present + attested credential data (+ verified)
         auth_data.extend(0_u32.to_be_bytes());
         auth_data.extend([0_u8; 16]); // aaguid
@@ -112,7 +122,7 @@ impl Key {
     ) -> String {
         let options: Value = serde_json::from_str(options).unwrap();
         let client_data = Self::client_data("webauthn.get", &options, origin);
-        let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
+        let mut auth_data = Sha256::digest(self.rp_id.as_bytes()).to_vec();
         auth_data.push(flags); // user present (+ verified)
         auth_data.extend(counter.to_be_bytes());
         let mut signed = auth_data.clone();
@@ -815,6 +825,275 @@ fn passwordless_ceremonies_are_single_use_and_not_interchangeable() {
         now(),
     );
     assert!(result.is_err());
+}
+
+const A_RP: &str = "a.example.com";
+const A_ORIGIN: &str = "https://a.example.com";
+const B_RP: &str = "b.example.net";
+const B_ORIGIN: &str = "https://b.example.net";
+
+fn party(rp_id: &str, origin: &str) -> RelyingParty {
+    RelyingParty::new(rp_id)
+        .unwrap()
+        .with_origins(&[origin])
+        .unwrap()
+}
+
+fn two_hosts() -> RelyingPartySet {
+    RelyingPartySet::new(vec![party(A_RP, A_ORIGIN), party(B_RP, B_ORIGIN)], None).unwrap()
+}
+
+/// Enrol `key` for `user` at the party `rp`, whose page is `origin`.
+fn enrol_at(
+    stores: &mut Stores,
+    rp: &RelyingParty,
+    origin: &str,
+    user: &UserHandle,
+    key: &Key,
+) -> Credential {
+    let options = rp
+        .start_passkey_registration(&stores.credentials, &mut stores.ceremonies, &info(user))
+        .unwrap();
+    let response = key.register_with(&options, origin, 0x45);
+    rp.finish_passkey_registration(
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        user,
+        response.as_bytes(),
+        "key",
+        now(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_set_finds_a_party_by_exact_host_only() {
+    let set = RelyingPartySet::new(
+        vec![
+            RelyingParty::new(A_RP)
+                .unwrap()
+                .with_origins(&[A_ORIGIN, "https://admin.a.example.com:8443"])
+                .unwrap(),
+            party("localhost", "http://localhost:3000"),
+        ],
+        None,
+    )
+    .unwrap();
+    for host in [
+        "a.example.com",
+        "A.Example.COM",
+        "a.example.com.",
+        "a.example.com:8443",
+        "admin.a.example.com",
+    ] {
+        assert_eq!(set.for_host(host).unwrap().rp_id(), A_RP, "{host}");
+    }
+    assert_eq!(set.for_host("localhost:5173").unwrap().rp_id(), "localhost");
+    for host in [
+        "",
+        "example.com",
+        "x.a.example.com",
+        "evila.example.com",
+        "a.example.com.evil.test",
+        "a.example.com:x",
+        "a.example.com@evil.test",
+    ] {
+        assert_eq!(
+            set.for_host(host).err(),
+            Some(Error::UnknownHost),
+            "{host:?}"
+        );
+    }
+    assert_eq!(set.rp_ids(), vec![A_RP, "localhost"]);
+}
+
+#[test]
+fn a_party_with_no_origins_is_reached_at_its_rp_id() {
+    let set = RelyingPartySet::new(vec![rp()], None).unwrap();
+    assert_eq!(set.for_host(RP_ID).unwrap().rp_id(), RP_ID);
+}
+
+#[test]
+fn a_set_refuses_an_ambiguous_configuration() {
+    let refused = |entries: Vec<RelyingParty>, legacy: Option<&str>| {
+        RelyingPartySet::new(entries, legacy).is_err()
+    };
+    assert!(refused(Vec::new(), None));
+    // one host in two entries
+    assert!(refused(
+        vec![party(A_RP, A_ORIGIN), party("example.com", A_ORIGIN)],
+        None
+    ));
+    // one RP ID in two entries, compared without case and trailing dot
+    assert!(refused(
+        vec![
+            party(A_RP, A_ORIGIN),
+            party("A.example.com.", "https://c.example.com")
+        ],
+        None
+    ));
+    // the legacy RP ID is one of the set
+    assert!(refused(vec![party(A_RP, A_ORIGIN)], Some(B_RP)));
+    let set = RelyingPartySet::new(vec![party(A_RP, A_ORIGIN)], Some("A.Example.com.")).unwrap();
+    assert_eq!(set.legacy_rp_id(), Some(A_RP));
+}
+
+#[test]
+fn a_key_is_offered_excluded_and_accepted_only_under_its_rp_id() {
+    let (set, user, key) = (two_hosts(), UserHandle::generate(), Key::new(1).at(A_RP));
+    let (a, b) = (set.for_host(A_RP).unwrap(), set.for_host(B_RP).unwrap());
+    let mut stores = Stores::default();
+    let saved = enrol_at(&mut stores, a, A_ORIGIN, &user, &key);
+    assert_eq!(saved.rp_id, A_RP);
+
+    let options = b
+        .start_registration(&stores.credentials, &mut stores.ceremonies, &info(&user))
+        .unwrap();
+    let options: Value = serde_json::from_str(&options).unwrap();
+    assert_eq!(options["excludeCredentials"], json!([]));
+    assert_eq!(
+        b.start_authentication(&stores.credentials, &mut stores.ceremonies, &user),
+        Err(Error::NoCredentialForHost)
+    );
+
+    let options = b.start_passwordless(&mut stores.ceremonies).unwrap();
+    let response = key.assert_with(&options, B_ORIGIN, 1, &user, UV);
+    assert_eq!(
+        b.finish_passwordless(
+            &mut stores.credentials,
+            &mut stores.ceremonies,
+            response.as_bytes(),
+            now(),
+        ),
+        Err(PasswordlessError::OtherRelyingParty)
+    );
+
+    // A second key under B: its ceremony does not accept the key of A.
+    enrol_at(&mut stores, b, B_ORIGIN, &user, &Key::new(2).at(B_RP));
+    let options = b
+        .start_authentication(&stores.credentials, &mut stores.ceremonies, &user)
+        .unwrap();
+    let response = key.assert_with(&options, B_ORIGIN, 1, &user, UV);
+    let result = b.finish_authentication(
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        &user,
+        response.as_bytes(),
+        now(),
+    );
+    assert!(is_webauthn_error(&result), "{result:?}");
+}
+
+/// A stored row whose `rp_id` was rewritten passes the filter, and the signed RP ID hash still refuses it.
+#[test]
+fn a_forged_rp_id_in_a_row_is_refused_by_the_signature_check() {
+    let (set, user, key) = (two_hosts(), UserHandle::generate(), Key::new(1).at(A_RP));
+    let (a, b) = (set.for_host(A_RP).unwrap(), set.for_host(B_RP).unwrap());
+    let mut stores = Stores::default();
+    let mut row = enrol_at(&mut stores, a, A_ORIGIN, &user, &key);
+    row.rp_id = B_RP.to_owned();
+    let mut credentials = CredentialStaging::new(vec![row]);
+
+    let options = b
+        .start_authentication(&credentials, &mut stores.ceremonies, &user)
+        .unwrap();
+    let response = key.assert_with(&options, B_ORIGIN, 1, &user, UV);
+    let result = b.finish_authentication(
+        &mut credentials,
+        &mut stores.ceremonies,
+        &user,
+        response.as_bytes(),
+        now(),
+    );
+    assert!(is_webauthn_error(&result), "{result:?}");
+}
+
+#[test]
+fn a_ceremony_cannot_change_its_rp_id() {
+    let (user, key) = (UserHandle::generate(), Key::new(1).at(B_RP));
+    // Both parties allow the page of B, so only the recorded RP ID tells them apart.
+    let (a, b) = (party(A_RP, B_ORIGIN), party(B_RP, B_ORIGIN));
+    let mut stores = Stores::default();
+    let options = a
+        .start_registration(&stores.credentials, &mut stores.ceremonies, &info(&user))
+        .unwrap();
+    let response = key.register(&options, B_ORIGIN);
+    assert_eq!(
+        b.finish_registration(
+            &mut stores.credentials,
+            &mut stores.ceremonies,
+            &user,
+            response.as_bytes(),
+            "key",
+            now(),
+        ),
+        Err(Error::WebAuthn(
+            "ceremony belongs to another relying party".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn a_row_without_an_rp_id_is_usable_nowhere() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut stores = Stores::default();
+    let mut row = stores.enrol(&user, &key, "key").unwrap();
+    row.rp_id = String::new();
+    let credentials = CredentialStaging::new(vec![row]);
+    assert_eq!(
+        rp().start_authentication(&credentials, &mut stores.ceremonies, &user),
+        Err(Error::NoCredentialForHost)
+    );
+}
+
+#[test]
+fn keys_elsewhere_are_counted_apart_and_retired_rp_ids_not_at_all() {
+    let (set, user) = (two_hosts(), UserHandle::generate());
+    let a = set.for_host(A_RP).unwrap();
+    let b = set.for_host(B_RP).unwrap();
+    let mut stores = Stores::default();
+    let mut rows = vec![enrol_at(
+        &mut stores,
+        a,
+        A_ORIGIN,
+        &user,
+        &Key::new(1).at(A_RP),
+    )];
+    let mut retired = rows[0].clone();
+    retired.rp_id = "old.example.org".to_owned();
+    rows.push(retired);
+
+    let on_b = set.key_counts(b, &rows);
+    assert_eq!((on_b.webauthn, on_b.passkeys, on_b.elsewhere), (0, 0, 1));
+    let on_a = set.key_counts(a, &rows);
+    assert_eq!((on_a.webauthn, on_a.passkeys, on_a.elsewhere), (1, 1, 0));
+
+    let per_rp = set.keys_per_rp_id(&rows);
+    let got: Vec<_> = per_rp
+        .iter()
+        .map(|k| (k.rp_id, k.keys, k.passkeys))
+        .collect();
+    assert_eq!(got, vec![(A_RP, 1, 1), (B_RP, 0, 0)]);
+
+    // Step-up offers a passkey only where one of this RP ID exists.
+    let step_up = StepUp::new(Duration::minutes(5));
+    let hasher = Hasher::new(Params::cheap()).unwrap();
+    let who = step_up::Credentials {
+        hasher: &hasher,
+        password_hash: None,
+        totp: None,
+        totp_last_step: None,
+    };
+    assert!(
+        !step_up
+            .available(&who, on_b.webauthn > 0)
+            .contains(&Method::Passkey)
+    );
+    assert!(
+        step_up
+            .available(&who, on_a.webauthn > 0)
+            .contains(&Method::Passkey)
+    );
 }
 
 #[test]
