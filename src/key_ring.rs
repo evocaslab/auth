@@ -216,10 +216,9 @@ impl KeyRing {
     /// # Errors
     /// [`Error::Io`], [`Error::OpenMode`], or what [`KeyRing::parse`] refuses.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        let text = read_file(path).map_err(Error::Io)?;
-        if let Some(mode) = secret::open_mode(path).map_err(Error::Io)? {
-            return Err(Error::OpenMode(mode));
-        }
+        let text = secret::read_private(path)
+            .map_err(Error::Io)?
+            .map_err(Error::OpenMode)?;
         Self::parse(&text)
     }
 

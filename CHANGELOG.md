@@ -52,6 +52,18 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
   steps still count per client.
 - The module claim in `sign_in` now states what holds with a shared client address: the lock is per (login, client), so
   two people behind one address share it, and every bound is per engine, so per process (N instances multiply it by N).
+- Breaking: `axum::resolve_session` no longer reads or writes the bare `SessionAuthority::Session` in the request
+  extensions; its cache is private and keyed by the authority type. `require_auth` still puts the session there.
+  __Migration__: a handler that takes `Extension<Session>` sits behind `require_auth` (or calls `resolve_session`), and
+  code that inserted a `Session` to have `resolve_session` accept it goes through `authenticate` instead. Two instances
+  of one authority type share the cache: give separate session stores separate types.
+
+### Security
+
+- `axum::resolve_session` gave one authority the session another had cached when both used one `Session` type, without
+  checking its own cookie.
+- `secret::Key::from_file` and `key_ring::KeyRing::load` checked the file mode by path and read by path again; they now
+  open once and check and read that handle.
 
 ## [0.12.0] - 2026-12-14
 

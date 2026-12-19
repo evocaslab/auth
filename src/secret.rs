@@ -14,13 +14,13 @@
 //! Wrong key, wrong label, wrong `aad`, tampering and truncation all give the same [`Error::Decrypt`].
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use sha2::{Digest as _, Sha256};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::hmac::hmac;
 use crate::random::{bytes as random_bytes, hex};
@@ -113,12 +113,15 @@ impl Key {
     /// # Errors
     /// [`Error::Key`] when the file cannot be read, is too open, or holds no valid key.
     pub fn from_file(path: &Path) -> Result<Self> {
-        let io = |source: std::io::Error| file_error(path, &source.to_string());
-        check_mode(path)?;
-        let mut text = fs::read_to_string(path).map_err(io)?;
-        let key = Self::from_hex(&text).map_err(|_| file_error(path, "expected 64 hex characters"));
-        text.zeroize();
-        key
+        let text = read_private(path)
+            .map_err(|source| file_error(path, &source.to_string()))?
+            .map_err(|mode| {
+                file_error(
+                    path,
+                    &format!("mode {mode:04o} is open to others; run `chmod 600`"),
+                )
+            })?;
+        Self::from_hex(&text).map_err(|_| file_error(path, "expected 64 hex characters"))
     }
 
     /// Create `path` (mode `0600`, never overwriting) holding a fresh random key, and return it. The parent
@@ -238,29 +241,41 @@ fn file_error(path: &Path, why: &str) -> Error {
     Error::Key(format!("{}: {why}", path.display()))
 }
 
-/// Refuse a key file that group or others can read or write.
-fn check_mode(path: &Path) -> Result<()> {
-    match open_mode(path).map_err(|source| file_error(path, &source.to_string()))? {
-        Some(mode) => Err(file_error(
-            path,
-            &format!("mode {mode:04o} is open to others; run `chmod 600`"),
-        )),
-        None => Ok(()),
+/// The text of a private file, or its mode when group or others can read or write it. The path is opened once: the
+/// mode and the text come from that handle, so a file swapped in afterwards is neither checked nor read.
+pub(crate) fn read_private(
+    path: &Path,
+) -> std::io::Result<std::result::Result<Zeroizing<String>, u32>> {
+    read_private_after(path, || ())
+}
+
+/// [`read_private`] with a step between the open and the check, for the test that swaps the path there.
+fn read_private_after(
+    path: &Path,
+    opened: impl FnOnce(),
+) -> std::io::Result<std::result::Result<Zeroizing<String>, u32>> {
+    let mut file = fs::File::open(path)?;
+    opened();
+    if let Some(mode) = open_mode(&file)? {
+        return Ok(Err(mode));
     }
+    let mut text = Zeroizing::new(String::new());
+    file.read_to_string(&mut text)?;
+    Ok(Ok(text))
 }
 
 /// The file's mode when group or others can read or write it, else `None`.
 #[cfg(unix)]
-pub(crate) fn open_mode(path: &Path) -> std::io::Result<Option<u32>> {
+fn open_mode(file: &fs::File) -> std::io::Result<Option<u32>> {
     use std::os::unix::fs::PermissionsExt as _;
-    let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+    let mode = file.metadata()?.permissions().mode() & 0o777;
     Ok((mode & 0o077 != 0).then_some(mode))
 }
 
 /// No mode bits to check off unix.
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as the unix check")]
-pub(crate) fn open_mode(_path: &Path) -> std::io::Result<Option<u32>> {
+fn open_mode(_file: &fs::File) -> std::io::Result<Option<u32>> {
     Ok(None)
 }
 
@@ -268,6 +283,30 @@ pub(crate) fn open_mode(_path: &Path) -> std::io::Result<Option<u32>> {
 mod tests {
     use super::{KEY_LEN, Key};
     use crate::random::hex;
+
+    /// The path is swapped right after the open: the mode and the text must both be the opened file's.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_checked_and_read_through_one_handle() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        let other = dir.path().join("other");
+        let write = |to: &std::path::Path, text: &str, mode: u32| {
+            std::fs::write(to, text).unwrap();
+            std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let read_while_swapped = |opened_mode: u32| {
+            write(&path, "opened", opened_mode);
+            write(&other, "swapped in", 0o600);
+            super::read_private_after(&path, || std::fs::rename(&other, &path).unwrap())
+                .unwrap()
+                .map(|text| text.to_string())
+        };
+        assert_eq!(read_while_swapped(0o644), Err(0o644));
+        assert_eq!(read_while_swapped(0o600), Ok("opened".to_owned()));
+    }
 
     /// Stored data depends on these bytes. The value is from OpenSSL's HMAC-SHA-256, not from this crate.
     #[test]
