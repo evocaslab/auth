@@ -12,6 +12,19 @@ their own framework and storage. It is part of [evocaslab](https://github.com/ev
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
+## In plain words
+
+Every web app needs a login screen, and it is easy to get the security details wrong—like storing passwords safely,
+slowing down guessers, or checking a second step. `auth` gives Rust apps tested building blocks for logins: password
+hashing, authenticator codes, recovery codes, passkeys and security keys, session timeouts, and rate limits. It does
+not take over your web framework or database; it handles the security math and rules while your app stores the data.
+Use it when you are building a Rust web app and want reliable login and second-factor rules without rebuilding them from
+scratch.
+
+For example, when someone signs in, your app passes the password attempt to `auth`, which checks it and tells your app
+whether to open a session, ask for a second factor like an authenticator code or security key, or block repeated wrong
+tries.
+
 ## Install
 
 From [crates.io](https://crates.io/crates/evocaslab-auth), for versions published there (the first is 0.10.0):
