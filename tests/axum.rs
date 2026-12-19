@@ -4,7 +4,6 @@ use auth::axum::{
     AuthRejection, AuthenticateError, SessionAuthority, clear_session_cookie, ensure_stepped_up,
     require_auth, resolve_session, session_cookie,
 };
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
@@ -13,6 +12,7 @@ use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::response::{AppendHeaders, IntoResponse};
 use axum::routing::get;
+use axum::{Extension, Router};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -205,6 +205,87 @@ async fn a_rejection_sets_no_cookie() {
     let (status, cookies, _) = call("/state", Some("sid=unknown")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(cookies.len(), 0);
+}
+
+/// A second authority with its own cookie and the same session type as [`Fake`].
+#[derive(Clone)]
+struct Admin;
+
+impl SessionAuthority for Admin {
+    type Session = Session;
+    const COOKIE_NAME: &'static str = "admin_sid";
+    const COOKIE_PATH: &'static str = "/";
+
+    fn idle_timeout(&self) -> time::Duration {
+        time::Duration::minutes(5)
+    }
+
+    async fn authenticate(&self, value: &str) -> Result<Option<Session>, AuthenticateError> {
+        std::future::ready(Ok((value == "root").then(|| Session {
+            user: "root".into(),
+            stepped_up: true,
+        })))
+        .await
+    }
+
+    fn stepped_up(session: &Session) -> bool {
+        session.stepped_up
+    }
+}
+
+fn parts(cookie: &str) -> Parts {
+    Request::builder()
+        .header(COOKIE, cookie)
+        .body(())
+        .expect("request")
+        .into_parts()
+        .0
+}
+
+#[tokio::test]
+async fn a_cached_session_does_not_pass_for_another_authority() {
+    let mut only_user = parts("sid=plain");
+    resolve_session(&mut only_user, &Fake).await.expect("user");
+    assert_eq!(
+        resolve_session(&mut only_user, &Admin).await,
+        Err(AuthRejection::Unauthenticated)
+    );
+
+    let mut both = parts("sid=plain; admin_sid=root");
+    for _ in 0..2 {
+        let user = resolve_session(&mut both, &Fake).await.expect("user");
+        let admin = resolve_session(&mut both, &Admin).await.expect("admin");
+        assert_eq!((user.user.as_str(), admin.user.as_str()), ("ann", "root"));
+    }
+}
+
+#[tokio::test]
+async fn the_middleware_of_one_authority_does_not_open_another() {
+    let app = Router::new()
+        .route(
+            "/admin",
+            get(|request: Request<Body>| async move {
+                let mut parts = request.into_parts().0;
+                resolve_session(&mut parts, &Admin).await.map(|s| s.user)
+            }),
+        )
+        .route(
+            "/who",
+            get(|Extension(s): Extension<Session>| async move { s.user }),
+        )
+        .layer(from_fn_with_state(Fake, require_auth::<Fake>));
+    for (uri, expected) in [
+        ("/admin", StatusCode::UNAUTHORIZED),
+        ("/who", StatusCode::OK),
+    ] {
+        let request = Request::builder().uri(uri).header(COOKIE, "sid=plain");
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), expected, "{uri}");
+    }
 }
 
 #[test]
