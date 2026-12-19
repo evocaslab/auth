@@ -165,9 +165,11 @@ just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, s
 just release X.Y.Z        # maintainers: on a clean main with a green gate, tag vX.Y.Z (add `push` to push it)
 ```
 
-`.github/workflows/release.yml` creates the GitHub release for a `v*` tag and, while the repo variable
-`PUBLISH_CRATES` is `true`, publishes the crate to crates.io from the environment `crates-io` (the secret
-`CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise). For an existing tag:
+`.github/workflows/release.yml` calls the org's reusable
+[rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
+the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
+`PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
+creates the GitHub release. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
