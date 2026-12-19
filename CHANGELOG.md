@@ -32,6 +32,9 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: `oidc::Provider::new` takes `oidc::Metadata`, and refuses a callback without `iss` (RFC 9207) when the
+  provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of
+  `CoreProviderMetadata::discover`; metadata built by hand passes `oidc::IssMetadata::default()`.
 - Breaking: `webauthn::Credential` has the new field `rp_id`, and a key is offered, excluded and accepted
   only under that RP ID; `second_factor::Enrolled` has the new field `webauthn_elsewhere`; `may_remove` takes
   a fourth argument `Option<&KeyRemoval>`; an exhaustive match on `sign_in::Next` needs `UseOtherAddress`.
