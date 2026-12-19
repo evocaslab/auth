@@ -8,17 +8,15 @@ use std::io;
 use std::sync::Mutex;
 
 use auth::federation::{Claims, Identity};
-use auth::oidc::{Callback, Error, PENDING_TTL, Pending, PendingLogins, Provider, Verified};
+use auth::oidc::{
+    Callback, Error, IssMetadata, Metadata, PENDING_TTL, Pending, PendingLogins, Provider, Verified,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use openidconnect::core::{
-    CoreJsonWebKeySet, CoreProviderMetadata, CoreResponseType, CoreSubjectIdentifierType,
-};
+use openidconnect::core::{CoreJsonWebKeySet, CoreResponseType, CoreSubjectIdentifierType};
 use openidconnect::http::{Request, Response, StatusCode};
 use openidconnect::url::{Url, form_urlencoded};
-use openidconnect::{
-    AuthUrl, EmptyAdditionalProviderMetadata, IssuerUrl, JsonWebKeySetUrl, ResponseTypes, TokenUrl,
-};
+use openidconnect::{AuthUrl, IssuerUrl, JsonWebKeySetUrl, ResponseTypes, TokenUrl};
 use p256::ecdsa::signature::Signer as _;
 use rsa::pkcs1v15;
 use rsa::signature::SignatureEncoding as _;
@@ -172,18 +170,18 @@ impl Issuer {
         }
     }
 
-    fn metadata(&self) -> CoreProviderMetadata {
+    fn metadata(&self) -> Metadata {
         let (jwk, _) = self.key.jwk();
         let jwks: CoreJsonWebKeySet = serde_json::from_value(json!({ "keys": [jwk] })).unwrap();
         let alg = serde_json::from_value(json!(self.key.alg())).unwrap();
-        CoreProviderMetadata::new(
+        Metadata::new(
             IssuerUrl::new(self.url.clone()).unwrap(),
             AuthUrl::new(format!("{}/authorize", self.url)).unwrap(),
             JsonWebKeySetUrl::new(format!("{}/jwks", self.url)).unwrap(),
             vec![ResponseTypes::new(vec![CoreResponseType::Code])],
             vec![CoreSubjectIdentifierType::Public],
             vec![alg],
-            EmptyAdditionalProviderMetadata {},
+            IssMetadata::default(),
         )
         .set_token_endpoint(Some(TokenUrl::new(format!("{}/token", self.url)).unwrap()))
         .set_jwks(jwks)
@@ -542,6 +540,48 @@ fn callback_without_iss_is_refused_when_required() {
     };
     let result = provider.finish(pending, &callback, now(), &http(&issuer));
     assert_eq!(result, Err(Error::CallbackIssuer));
+}
+
+/// Sign in without the callback `iss`, at a provider whose discovery document says `supported`.
+fn sign_in_without_iss(
+    supported: Option<bool>,
+    configure: impl FnOnce(Provider) -> Provider,
+) -> Result<Verified, Error> {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    // Through JSON, as discovery reads it.
+    let mut document = serde_json::to_value(issuer.metadata()).unwrap();
+    if let Some(value) = supported {
+        document["authorization_response_iss_parameter_supported"] = json!(value);
+    }
+    let jwks = issuer.metadata().jwks().clone();
+    let metadata: Metadata = serde_json::from_value(document).unwrap();
+    let provider =
+        configure(Provider::new(metadata.set_jwks(jwks), CLIENT_ID, None, REDIRECT).unwrap());
+    let (url, pending) = provider.begin(now());
+    let callback = Callback {
+        iss: None,
+        ..issuer.authorize(&url, "subject-1", |_| {})
+    };
+    provider.finish(pending, &callback, now(), &http(&issuer))
+}
+
+#[test]
+fn callback_without_iss_is_refused_when_the_metadata_says_it_is_sent() {
+    assert_eq!(
+        sign_in_without_iss(Some(true), |p| p),
+        Err(Error::CallbackIssuer)
+    );
+}
+
+#[test]
+fn callback_without_iss_is_accepted_when_the_metadata_does_not_say_so() {
+    assert!(sign_in_without_iss(None, |p| p).is_ok());
+    assert!(sign_in_without_iss(Some(false), |p| p).is_ok());
+}
+
+#[test]
+fn the_app_can_override_the_metadata_about_iss() {
+    assert!(sign_in_without_iss(Some(true), |p| p.require_callback_iss(false)).is_ok());
 }
 
 /// A step-up for the identity that signed in earlier.

@@ -80,6 +80,12 @@ survival and single use, enrolment while pending. A pass is not proof: it cannot
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
 
+With `oidc`, two rules are the app's to keep:
+
+- The HTTP client it passes must not follow redirects.
+- An app with several processes stores each pending login in shared storage and consumes the row atomically (one
+  `DELETE .. RETURNING`): `oidc::PendingLogins` is memory in one process.
+
 ### Second factor: policy and security keys
 
 The app implements two small traits over its own tables and acts on the data `decide` returns:
