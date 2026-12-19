@@ -71,7 +71,7 @@ fn apply(policy: Policy, e: &mut Enrolled, op: Op) {
         Op::DisablePasswordless => e.passwordless = false,
         Op::EnablePasswordless => e.passwordless = e.may_enable_passwordless(),
         Op::Remove(factor) => {
-            if !may_remove(policy, e, factor) {
+            if !may_remove(policy, e, factor, None) {
                 return;
             }
             match factor {
@@ -138,7 +138,7 @@ fn optional_and_off_allow_every_removal_except_the_last_passkey_of_passwordless(
             if let Op::Remove(f) = op {
                 let blocked = f == Factor::Passkey && e.passwordless && e.passkeys <= 1;
                 assert_eq!(
-                    may_remove(policy, &e, f),
+                    may_remove(policy, &e, f, None),
                     !blocked,
                     "seed {seed}: {f:?} {e:?}"
                 );
@@ -155,25 +155,34 @@ fn may_remove_matrix_under_required() {
     for totp in [false, true] {
         for webauthn in 0..=2_usize {
             for passkeys in 0..=webauthn {
-                for passwordless in [false, true] {
+                for (passwordless, webauthn_elsewhere) in
+                    [(false, 0), (true, 0), (false, 1), (true, 1)]
+                {
                     let e = Enrolled {
                         totp,
                         webauthn,
                         passkeys,
                         passwordless,
                         recovery_codes: 3,
+                        webauthn_elsewhere,
                     };
                     let last_passkey_guard = passwordless && passkeys <= 1;
-                    assert!(may_remove(p, &e, Factor::RecoveryCode), "{e:?}");
-                    assert_eq!(may_remove(p, &e, Factor::Totp), webauthn > 0, "{e:?}");
+                    let after_a_key =
+                        usize::from(totp) + webauthn.saturating_sub(1) + webauthn_elsewhere;
+                    assert!(may_remove(p, &e, Factor::RecoveryCode, None), "{e:?}");
                     assert_eq!(
-                        may_remove(p, &e, Factor::WebAuthn),
-                        usize::from(totp) + webauthn.saturating_sub(1) > 0,
+                        may_remove(p, &e, Factor::Totp, None),
+                        webauthn + webauthn_elsewhere > 0,
                         "{e:?}"
                     );
                     assert_eq!(
-                        may_remove(p, &e, Factor::Passkey),
-                        !last_passkey_guard && usize::from(totp) + webauthn.saturating_sub(1) > 0,
+                        may_remove(p, &e, Factor::WebAuthn, None),
+                        after_a_key > 0,
+                        "{e:?}"
+                    );
+                    assert_eq!(
+                        may_remove(p, &e, Factor::Passkey, None),
+                        !last_passkey_guard && after_a_key > 0,
                         "{e:?}"
                     );
                 }

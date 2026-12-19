@@ -35,8 +35,8 @@ lines first), then run the app's tests.
 | --- | --- | --- |
 | Sign-up and login password | `password` | `Hasher::hash`, `Hasher::verify`, `needs_rehash` (rehash on a good login), `burn` for an unknown user, `Policy` |
 | Authenticator app (TOTP) | `totp` | `Secret`, `otpauth_url`, `check_after` (replay guard), `qr_svg` with feature `qr` |
-| Security key or passkey | `webauthn` | `RelyingParty`: `start_registration` / `finish_registration`, `start_authentication` / `finish_authentication`; the app implements `CredentialStore` and `CeremonyStore` |
-| Which factor to ask for | `second_factor` | `decide(policy, &account, now)` returns `Challenge`, `EnrolSoon`, `EnrolNow` or `Proceed`; `may_remove` before removing a factor |
+| Security key or passkey | `webauthn` | `RelyingParty`: `start_registration` / `finish_registration`, `start_authentication` / `finish_authentication`; the app implements `CredentialStore` and `CeremonyStore`; several hosts: `RelyingPartySet::for_host` |
+| Which factor to ask for | `second_factor` | `decide(policy, &account, now)` returns `Challenge`, `EnrolSoon`, `EnrolNow`, `Proceed` or `UseOtherAddress` (no session); `may_remove` before removing a factor |
 | Recovery codes | `recovery` | `Codes::generate` (show once), `digest_under` to store, `matches` to check |
 | Session cookie, one-time link | `token` | `Token::generate`, store `digest()` only, `digest_of_received` on client input |
 | Session expiry and cleanup (0.8) | `session` | `Policy::new(idle_timeout, lifetime)`, `check(&times, now)` on each request, `cutoffs(now)` to delete expired rows |
@@ -45,7 +45,7 @@ lines first), then run the app's tests.
 | Encrypt an uploaded file at rest | `sealed` | `Context::new(&["app:file:v1", owner, item])`, `seal` / `open` with a label; store `key_id`, `wrapped_key`, `content`; limit the size |
 | Encrypt records with rotatable keys | `key_ring` | `KeyRing::load`, a random data key per record, `newest().wrap`, `encrypt` / `decrypt` with `associated_data` of the row ids; store the key id, wrapped key, nonce, ciphertext |
 | Re-check before a sensitive action | `step_up` | `StepUp::check` with a password, a TOTP code or a fresh passkey assertion |
-| Startup self-check | `readiness` | `check(&Input)`; log `Report::summary`, expose `Report::problems` |
+| Startup self-check | `readiness` | `check(&Input)` or `check_set(&SetInput)`; log `Report::summary`, expose `Report::problems` |
 | E-mail as the account key | `email` | `normalize` once at the edge, then compare plain strings |
 
 ## Rules to keep
@@ -55,7 +55,8 @@ lines first), then run the app's tests.
 - Count a failed `finish_authentication` as a wrong code in `PendingStore`, the same as a wrong TOTP code.
 - Recovery codes never satisfy a `Required` policy on their own; do not add a path that treats them as a factor.
 - Key a throttle by client address plus identity, never by a constant.
-- The WebAuthn relying-party id is the registrable domain and never changes; run `readiness::check` at startup.
+- An RP ID is the narrowest domain covering one app's hosts, never shared by separate apps, and a key stays
+  bound to it: store `Credential::rp_id`; run `readiness::check` or `check_set` at startup.
 
 ## Where to read more
 

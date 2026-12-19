@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-14.
+Reviewed against the code on 2026-12-19.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -96,9 +96,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
-| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs`; `webauthn/staging.rs` holds `CredentialStaging` and `CeremonyStaging`, the two traits over an in-memory copy that records the writes |
+| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs`; `webauthn/staging.rs` holds `CredentialStaging` and `CeremonyStaging`, the two traits over an in-memory copy that records the writes; `webauthn/set.rs` holds `RelyingPartySet`, one relying party per RP ID for an app reached at several hosts |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
-| `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key; pure |
+| `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key, for one relying party (`check`) or a set of them (`check_set`, with key rows per RP ID); pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
@@ -111,6 +111,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
 | `tests/policy_tables.rs` | exhaustive factor-removal enumeration; step-up, TOTP, token and pending-login tables |
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
+| `tests/relying_party_set.rs` | several relying parties: the decision, the removal guard and the set's readiness |
 | `tests/webauthn_staging.rs` | feature `webauthn`: the staging stores record each write once and nothing else |
 | `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
 | `tests/oidc.rs` | feature `oidc`: a fake in-process issuer (own RSA or EC key, no network); one test per refused check |
@@ -130,6 +131,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   8192 bits); reading stored bytes never panics (`tests/webauthn_stored.rs`, `tests/properties.rs`).
 - A passwordless passkey sign-in requires user verification and counts as both factors; an account may turn it on
   only with two passkeys (`tests/webauthn.rs`, `tests/practices.rs`).
+- A key is offered, excluded and accepted only under the RP ID it was registered under (`Credential::rp_id`); a
+  forged RP ID in a row is refused by the signature check, and a row without one is usable nowhere
+  (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
 - A ceremony is single use and a security key's signature counter, when non-zero, must grow (`tests/webauthn.rs`).
 - An e-mail link serves one purpose; a sign-in link needs the asking browser's binding and only replaces the password
   step: `decide_login(Login::EmailLink, ..)` is `decide`, and no link outcome becomes a step-up `Grant`
@@ -178,6 +182,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
 | sealed item | `sealed::Sealed`: content under its own data key, the data key wrapped under the master key, bound to a `sealed::Context` of ids | an uploaded file or other large private value and its row |
 | key ring | `key_ring::KeyRing`: the key-encryption keys, newest first; the newest wraps data keys, the older ones open what a rotation has not reached | the key file's path, the record layout, the labels and the rotation job |
+| relying party set | `webauthn::RelyingPartySet`: one relying party per RP ID, picked by the request's host; a key belongs to one RP ID | the list of addresses the app is served at, and the `rp_id` column |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |

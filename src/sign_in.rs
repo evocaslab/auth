@@ -269,6 +269,10 @@ pub enum Next<A> {
         /// The pending sign-in's token; it may enrol a first factor and nothing else.
         pending: Zeroizing<String>,
     },
+    /// No session and nothing pending: the account's only factor is a security key or passkey of another
+    /// relying party ([`Enrolled::webauthn_elsewhere`](crate::second_factor::Enrolled::webauthn_elsewhere)).
+    /// Tell the user to sign in at the address where they registered it.
+    UseOtherAddress,
 }
 
 impl<A: std::fmt::Debug> std::fmt::Debug for Next<A> {
@@ -285,6 +289,7 @@ impl<A: std::fmt::Debug> std::fmt::Debug for Next<A> {
                 .field("factors", factors)
                 .finish_non_exhaustive(),
             Self::Enrol { .. } => f.debug_struct("Enrol").finish_non_exhaustive(),
+            Self::UseOtherAddress => f.write_str("UseOtherAddress"),
         }
     }
 }
@@ -477,6 +482,10 @@ impl<A: Clone + Eq + Hash> Engine<A> {
                     .insert(id, Vec::new(), pair, now)
                     .ok_or(Refused::Wrong)?,
             },
+            Decision::UseOtherAddress => {
+                self.pairs.clear(&pair);
+                Next::UseOtherAddress
+            }
             // Only a passkey sign-in answers this, never the password path; refuse if it ever does.
             Decision::PasswordlessOff => return Err(Refused::Wrong),
         };

@@ -51,7 +51,7 @@ fn apply(policy: Policy, e: &mut Enrolled, op: Op) {
         Op::DisablePasswordless => e.passwordless = false,
         Op::EnablePasswordless => e.passwordless = e.may_enable_passwordless(),
         Op::Remove(factor) => {
-            if !may_remove(policy, e, factor) {
+            if !may_remove(policy, e, factor, None) {
                 return;
             }
             match factor {
@@ -144,7 +144,7 @@ fn every_short_sequence_under_optional_and_off_blocks_only_the_last_passkey() {
                 ] {
                     let blocked = factor == Factor::Passkey && e.passwordless && e.passkeys <= 1;
                     assert_eq!(
-                        may_remove(policy, e, factor),
+                        may_remove(policy, e, factor, None),
                         !blocked,
                         "{policy:?} {trail:?} {factor:?} {e:?}"
                     );

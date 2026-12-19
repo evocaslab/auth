@@ -98,7 +98,7 @@ impl App {
             .expect("right password")
         {
             Next::SecondFactor { pending, .. } | Next::Enrol { pending } => pending.to_string(),
-            Next::SignedIn { .. } => panic!("expected a pending sign-in"),
+            Next::SignedIn { .. } | Next::UseOtherAddress => panic!("expected a pending sign-in"),
         }
     }
 }
@@ -144,6 +144,26 @@ fn unknown_wrong_long_and_passwordless_accounts_answer_alike() {
         Err(Refused::Wrong)
     ));
     assert!(matches!(app.password(&long, &HOME), Err(Refused::Wrong)));
+}
+
+/// Security keys registered only at another address: no session, no pending sign-in and no empty challenge,
+/// and the right password costs nothing.
+#[test]
+fn keys_only_at_another_address_open_no_session() {
+    let elsewhere = Enrolled {
+        webauthn_elsewhere: 2,
+        ..Enrolled::default()
+    };
+    for policy in [Policy::Off, Policy::Optional, required()] {
+        let app = app(policy, elsewhere);
+        for _ in 0..30 {
+            assert!(matches!(
+                app.password(&right_password(), &HOME),
+                Ok(Next::UseOtherAddress)
+            ));
+        }
+    }
+    assert!(!may_change_factors(SessionState::Pending, &elsewhere));
 }
 
 #[test]

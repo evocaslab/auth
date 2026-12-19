@@ -275,7 +275,8 @@ fn totp_check_never_panics_on_arbitrary_codes_and_accepts_its_own() {
 #[cfg(feature = "webauthn")]
 mod webauthn_rows {
     use auth::webauthn::{
-        Credential, CredentialStore as _, MemoryStore, RelyingParty, UserHandle, upgrade_public_key,
+        Credential, CredentialStore as _, MemoryStore, RelyingParty, RelyingPartySet, UserHandle,
+        upgrade_public_key,
     };
     use time::OffsetDateTime;
 
@@ -343,6 +344,30 @@ mod webauthn_rows {
         });
     }
 
+    /// A request's host is client text: it finds only an entry that names exactly it, whatever it holds.
+    #[test]
+    fn finding_a_party_by_host_never_panics_and_is_exact() {
+        const HOSTS: [&str; 2] = ["example.com", "app.example.net"];
+        let parties = HOSTS.map(|host| RelyingParty::new(host).expect("valid"));
+        let set = RelyingPartySet::new(parties.to_vec(), Some("example.com")).expect("valid");
+        each_case(|seed, rng| {
+            let noise = rng.text(30);
+            let pick = HOSTS[below(rng, HOSTS.len())];
+            for input in [
+                noise.clone(),
+                format!("{noise}{pick}"),
+                format!("{pick}{noise}"),
+                format!("{pick}:{noise}"),
+            ] {
+                if let Ok(found) = set.for_host(&input) {
+                    let name = input.split(':').next().unwrap_or_default();
+                    let name = name.trim_end_matches('.').to_ascii_lowercase();
+                    assert_eq!(found.rp_id(), name, "seed {seed}: {input:?}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn a_damaged_row_never_panics_a_ceremony() {
         let keys = real_keys();
@@ -365,6 +390,7 @@ mod webauthn_rows {
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 last_used_at: None,
                 discoverable: rng.next() & 1 == 1,
+                rp_id: "example.com".to_owned(),
             };
             let _ = credential.sign_count();
             let mut credentials = MemoryStore::default();

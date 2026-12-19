@@ -232,6 +232,7 @@ impl App for Server {
                     self.newest = pending.to_string();
                     reply(200, "code?", Outcome::Pending(pending.to_string()))
                 }
+                Next::UseOtherAddress => refused(),
             },
             Err(Refused::Throttled { .. }) => reply(429, "slow down", Outcome::Refused),
             Err(_) => {
@@ -332,6 +333,7 @@ impl Server {
                     reply(200, "enrol?", Outcome::Pending(pending.to_string()))
                 }
                 Next::SignedIn { .. } | Next::SecondFactor { .. } => signed_in(),
+                Next::UseOtherAddress => refused(),
             },
             Err(_) => refused(),
         }

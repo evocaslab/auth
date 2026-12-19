@@ -31,6 +31,11 @@ pub enum Error {
     /// A stored WebAuthn credential uses a key that is no longer supported (Ed25519, or RSA over 8192 bits): it
     /// never signs in, the user enrols the key again.
     UnsupportedCredential,
+    /// The request's host belongs to no relying party of the set: start no ceremony.
+    UnknownHost,
+    /// The user has security keys or passkeys, none registered under this relying party's RP ID: they sign
+    /// in at the address where they registered one, or with another factor.
+    NoCredentialForHost,
     /// The app's credential or ceremony store failed; the text is the store's own error.
     Store(String),
     /// A mail cannot be built: a link's public URL or route was refused, or a part is missing; the text
@@ -56,6 +61,10 @@ impl fmt::Display for Error {
             Self::WebAuthn(why) => write!(f, "webauthn refused: {why}"),
             Self::UnsupportedCredential => {
                 f.write_str("webauthn refused: unsupported credential, enrol it again")
+            }
+            Self::UnknownHost => f.write_str("webauthn refused: unknown host"),
+            Self::NoCredentialForHost => {
+                f.write_str("webauthn refused: no credential for this address")
             }
             Self::Store(why) => write!(f, "store failed: {why}"),
             Self::Mail(why) => write!(f, "mail refused: {why}"),

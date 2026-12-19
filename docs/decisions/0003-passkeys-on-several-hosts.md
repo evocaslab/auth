@@ -14,16 +14,15 @@ browser allows an RP ID only if it equals the page's domain or is a registrable 
 suffix (`com`, `co.uk`, `github.io`); the scheme is `https` (or `http` on `localhost`) and the port is not restricted.
 A credential works only with the RP ID it was registered with. A page on an unrelated host gets a `SecurityError`.
 
-What the code does today:
+What the code did before this decision (0.12.0):
 
-- `RelyingParty` holds one RP ID and a list of origins (`src/webauthn.rs:576-579`).
-- `new` checks domain syntax only, not the public suffix list: `com` passes here, fails in the browser (`:589-604`).
-- Origins match exactly, with no subdomain or port wildcard (`:635-649`). `with_origins` accepts any origin, also one
-  outside the RP ID (`:613-633`); `readiness::check` reports that as `OriginOutsideRpId` (`src/readiness.rs:193-218`).
-- `Credential` does not record its RP ID (`src/webauthn.rs:119-140`). Exclusion and allow lists hold every key of the
-  user (`:708-713`, `:930-954`).
-- The app owns the tables (`:166-217`), so two apps share no credentials unless they share a store.
-- `second_factor::Enrolled` counts WebAuthn keys without regard to host (`src/second_factor.rs:56-69`).
+- `webauthn::RelyingParty` held one RP ID and a list of origins.
+- `RelyingParty::new` checked domain syntax only, not the public suffix list: `com` passes it, fails in the browser.
+- Origins matched exactly, with no subdomain or port wildcard. `with_origins` accepts any origin, also one outside the
+  RP ID; `readiness::check` reports that as `OriginOutsideRpId`.
+- `Credential` did not record its RP ID. Exclusion and allow lists held every key of the user.
+- The app owns the tables, so two apps share no credentials unless they share a store.
+- `second_factor::Enrolled` counted WebAuthn keys without regard to host.
 
 ## Considered options
 
@@ -73,14 +72,25 @@ credential store.**
 
 ### API
 
-- `RelyingPartySet`: entries of (hosts, `RelyingParty`), built at startup; a host in two entries is a startup error.
-  `for_host(host) -> Result<&RelyingParty>` compares the lower-cased host without port by equality, never by suffix.
-  The app passes the host it trusts (behind a proxy, only a forwarded header that its own proxy sets).
+- `webauthn::RelyingPartySet::new(entries, legacy_rp_id)`: one `RelyingParty` per RP ID, built at startup. An entry's
+  hosts are the hosts of its origins (`https://<rp_id>` without any), so the two cannot disagree. No entry, an RP ID
+  or a host in two entries, or a `legacy_rp_id` that is not an entry is a startup error. `for_host(host)` compares the
+  host without port by equality, never by suffix. The app passes the host it trusts (behind a proxy, only a forwarded
+  header that its own proxy sets). `rp_ids()` lists them.
+- RP IDs are compared normalized (lower case, no trailing dot); `RelyingParty::rp_id()` gives that form.
 - `Credential.rp_id: String`, set at registration. Exclusion, allow list and both finishers use only keys of the current
-  RP ID. A pending ceremony records the RP ID and is refused by another one.
-- `Enrolled.webauthn_elsewhere`: keys of other RP IDs. `webauthn` and `passkeys` count the current one. `has_primary`
-  includes both; `factors` offers `WebAuthn` only for `webauthn`. Without this, an app that filters its count would
-  treat an enrolled user as not enrolled on the second host and skip the second factor.
+  RP ID. A pending ceremony records the RP ID and is refused by another one; one stored by the previous release has
+  none and is still accepted (the signature covers the RP ID hash either way).
+- `Enrolled.webauthn_elsewhere`: keys of the other RP IDs **that are still in the set**; a retired RP ID's keys are dead
+  and counting them would lock the user out. `webauthn` and `passkeys` count the current one. `has_primary` includes
+  both; `factors` offers `WebAuthn` only for `webauthn`. Without this, an app that filters its count would treat an
+  enrolled user as not enrolled on the second host and skip the second factor. `RelyingPartySet::key_counts` gives the
+  three numbers.
+- A user whose only factor is elsewhere gets `Decision::UseOtherAddress` (`sign_in::Next::UseOtherAddress`): no session
+  and no empty challenge.
+- `may_remove` takes the removed key's RP ID and the counts per RP ID (`keys_per_rp_id`): passwordless keeps the last
+  passkey of each RP ID, `Required` keeps one factor anywhere.
+- Step-up's `has_passkey` is the current RP ID's count: a key elsewhere cannot answer a step-up here.
 
 ### Errors
 
@@ -91,29 +101,39 @@ credential store.**
 - `PasswordlessError::OtherRelyingParty`: for logs; the user sees the same neutral message as for other refusals. The
   app must not signal this credential as unknown.
 
+The signed-in owner's key list shows each of their keys' `rp_id`: it tells them where a key works, and they registered
+it there themselves. That differs from the unknown-host answer, which anyone can trigger and which lists no host.
+
 ### Migration of stored credentials
 
-1. Add a nullable `rp_id` column.
-2. Before the RP ID configuration changes, fill every `NULL` with the value the app uses now (at startup, from config).
-   The row cannot tell it; a wrong value fails closed.
-3. Keep that value as one entry of the set. No key is enrolled again.
-4. After a rollback, old code writes `NULL` rows under the old single RP ID; the same fill repairs them, if it runs
-   before the configuration changes.
+Run once, as a schema migration, not at each startup:
 
-Changing an RP ID cannot convert a credential: it stays bound to the old one. Keep the old entry while the old keys are
-needed, let a signed-in user register under the new one, then retire the old. Retiring needs a count per `rp_id` first.
-A host under the old RP ID may serve either entry, but the set picks one per host, so plan such a move on its own.
+1. Add a nullable `rp_id` column.
+2. **Before deploying** the release that reads `rp_id`, fill every `NULL` with the value used until now. An app with a
+   single relying party needs this too: an unfilled key is refused. The set carries the value as `legacy_rp_id`; it
+   stays an entry, so no key is enrolled again. The row cannot tell it, and a wrong value fails closed.
+3. A remaining `NULL` reads as `""`, which matches no relying party. Old instances write such rows during a rolling
+   deploy or after a rollback; fill them again. Until then such a row still counts as a factor (of `legacy_rp_id` in
+   the counts when set, else elsewhere), so its account never looks password-only, and it is never the spare factor
+   that lets `may_remove` drop a usable key.
+4. Once the rollback window is over, make the column `NOT NULL`.
+
+`readiness::check_set` reports the rows per `rp_id`, `NULL` and unknown ones included. Changing an RP ID cannot convert
+a credential: it stays bound to the old one. Keep the old entry while the old keys are needed, let a signed-in user
+register under the new one, then retire the old, after looking at its count. A host under the old RP ID may serve either
+entry, but the set picks one per host, so plan such a move on its own.
+
+Trade-off of retiring an RP ID: its keys count nowhere, because counting dead keys would lock their owners out for good.
+The cost is that an account whose only factor was such a key signs in with the password alone (`Off`, `Optional`) or is
+asked to enrol (`Required`). So `check_set` makes any row of an unknown RP ID a problem
+(`ProblemKind::KeysOfUnknownRpId`) until those users have moved or the rows are deleted on purpose.
 
 ### Build steps
 
-1. Tests first: host table (case, port, unknown, suffix look-alike, duplicate), a key of another RP ID is not excluded,
-   offered or accepted, a ceremony cannot change RP ID, `decide` with keys only elsewhere still challenges.
-2. `Credential.rp_id` and the filters; `MemoryStore`; the three error variants.
-3. `RelyingPartySet`; `readiness::check` per entry; refuse an `http` non-`localhost` origin there as now.
-4. Practice tests, a property test for the host parser, README, module docs, skill, `ARCHITECTURE.md` vocabulary, and a
-   CHANGELOG **Migration** line (new public fields break struct literals: next minor version).
-5. Apps adopt one at a time, with a registration test per host. The key list shows each key's `rp_id`. A page maps a
-   server's `UnknownHost` to the plain message; it needs no list of hosts.
+1. Done in the crate: the set, `Credential.rp_id`, the decision, the removal guard, `readiness::check_set` (set level:
+   the public URL maps to exactly one entry, no duplicate host or RP ID; per entry: the origin checks) and tests.
+2. Apps adopt one at a time, with a registration test per host. A page maps a server's `UnknownHost` to the plain
+   message; it needs no list of hosts.
 
 ## Consequences
 

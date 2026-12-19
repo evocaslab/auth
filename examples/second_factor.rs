@@ -71,7 +71,7 @@ fn main() -> auth::Result<()> {
     // 5. Removing a factor: never the last primary one under `required`.
     println!(
         "may remove the only key: {}",
-        may_remove(policy, &account.enrolled, Factor::WebAuthn)
+        may_remove(policy, &account.enrolled, Factor::WebAuthn, None)
     );
     Ok(())
 }

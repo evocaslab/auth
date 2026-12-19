@@ -1,6 +1,6 @@
 # Second-factor states
 
-Reviewed against the code on 2026-11-29.
+Reviewed against the code on 2026-12-19.
 
 Question: what can the first login step lead to? `second_factor::decide` and `decide_login` map a `Login`
 (how the first step was proved) to a `Decision`. The diagram's states are the variants of `Login` and `Decision`;
@@ -10,7 +10,7 @@ Question: what can the first login step lead to? `second_factor::decide` and `de
 ```mermaid
 stateDiagram-v2
     accTitle: First login step and its decision
-    accDescr: A password login ends in Challenge when a primary factor is enrolled. Without one, policy Off or Optional proceeds, and policy Required gives EnrolSoon before the deadline and EnrolNow after it. A passkey login proceeds when passwordless is on, else PasswordlessOff. An e-mail sign-in link is decided exactly as a password login. A provider sign-in with single-factor assurance is decided as a password login; with multi-factor assurance from a trusted issuer it proceeds.
+    accDescr: A password login ends in Challenge when a primary factor can answer here, and in UseOtherAddress when the only factor is a key of another relying party. Without one, policy Off or Optional proceeds, and policy Required gives EnrolSoon before the deadline and EnrolNow after it. A passkey login proceeds when passwordless is on, else PasswordlessOff. An e-mail sign-in link is decided exactly as a password login. A provider sign-in with single-factor assurance is decided as a password login; with multi-factor assurance from a trusted issuer it proceeds.
     [*] --> Password: Login::Password
     [*] --> Passkey: Login::Passkey
     [*] --> EmailLink: Login::EmailLink
@@ -18,13 +18,15 @@ stateDiagram-v2
     EmailLink --> Password: decided exactly as a password
     Provider --> Password: Assurance SingleFactor
     Provider --> Proceed: Assurance MultiFactor
-    Password --> Challenge: a primary factor is enrolled
+    Password --> Challenge: a primary factor can answer here
+    Password --> UseOtherAddress: only keys of another relying party
     Password --> Proceed: none enrolled, policy Off or Optional
     Password --> EnrolSoon: none enrolled, policy Required, now before deadline
     Password --> EnrolNow: none enrolled, policy Required, deadline passed
     Passkey --> Proceed: passwordless is on
     Passkey --> PasswordlessOff: passwordless is off
     Challenge --> [*]
+    UseOtherAddress --> [*]
     Proceed --> [*]
     EnrolSoon --> [*]
     EnrolNow --> [*]

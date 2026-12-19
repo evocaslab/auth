@@ -21,6 +21,11 @@
 //!   ([`ProblemKind::OriginOutsideRpId`]);
 //! - the secrets key is present ([`ProblemKind::SecretsKeyMissing`]).
 //!
+//! An app with several relying parties (`webauthn::RelyingPartySet`) calls [`check_set`] instead. It checks
+//! the set as a whole (the public URL belongs to exactly one entry, no RP ID or host twice, the legacy RP ID
+//! is an entry), each entry's origins, and counts the stored credential rows per `rp_id`
+//! ([`Report::key_rows`]), rows without one ([`ProblemKind::KeysWithoutRpId`]) included.
+//!
 //! # Examples
 //!
 //! ```
@@ -76,6 +81,20 @@ pub enum ProblemKind {
     OriginOutsideRpId,
     /// No secrets key: TOTP seeds cannot be stored.
     SecretsKeyMissing,
+    /// A relying party set without entries.
+    NoEntries,
+    /// Two entries of a set have the same RP id.
+    DuplicateRpId,
+    /// One host is in two entries of a set.
+    DuplicateHost,
+    /// The public URL host is not the host of exactly one entry of the set.
+    PublicUrlNotOneEntry,
+    /// The legacy RP id is not the RP id of an entry.
+    LegacyRpIdUnknown,
+    /// Stored credential rows have no `rp_id`: they work nowhere until the migration fills them.
+    KeysWithoutRpId,
+    /// Stored rows carry an RP id that no entry of the set has: they work nowhere and count as no factor.
+    KeysOfUnknownRpId,
 }
 
 /// One problem with a reason fit for a log or an admin screen (never contains a secret).
@@ -87,13 +106,32 @@ pub struct Problem {
     pub reason: String,
 }
 
-/// The result of [`check`].
+/// The result of [`check`] or [`check_set`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     problems: Vec<Problem>,
+    key_rows: Vec<KeyRows>,
+}
+
+/// How many stored credential rows carry one `rp_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeyRows {
+    /// The stored value; `None` for NULL or empty.
+    pub rp_id: Option<String>,
+    /// Rows with it.
+    pub rows: u64,
+    /// Whether it is the RP id of an entry of the set; rows of any other work nowhere.
+    pub known: bool,
 }
 
 impl Report {
+    /// The stored rows per `rp_id` as [`check_set`] received them; empty after [`check`].
+    #[must_use]
+    pub fn key_rows(&self) -> &[KeyRows] {
+        &self.key_rows
+    }
+
     /// Every problem found, in check order; empty when ready.
     #[must_use]
     pub fn problems(&self) -> &[Problem] {
@@ -139,14 +177,194 @@ pub fn check(input: &Input<'_>) -> Report {
     let mut report = Report::default();
     let rp_id = input.rp_id.trim().to_ascii_lowercase();
     check_public_url(&mut report, input, &rp_id);
-    check_origins(&mut report, input, &rp_id);
-    if !input.secrets_key_present {
+    check_origins(&mut report, input.origins, &rp_id);
+    check_secrets_key(&mut report, input.secrets_key_present);
+    report
+}
+
+/// One entry of a relying party set, as configured.
+#[derive(Clone, Copy, Debug)]
+pub struct SetEntry<'a> {
+    /// The entry's RP id.
+    pub rp_id: &'a str,
+    /// Its allowed origins; empty means `https://<rp_id>`. The entry's hosts are the hosts of these.
+    pub origins: &'a [&'a str],
+}
+
+/// The settings [`check_set`] checks.
+#[derive(Clone, Copy, Debug)]
+pub struct SetInput<'a> {
+    /// The entries of the set.
+    pub entries: &'a [SetEntry<'a>],
+    /// The RP id rows without one were registered under, while the app has such a setting.
+    pub legacy_rp_id: Option<&'a str>,
+    /// The main URL users reach the app on.
+    pub public_url: Option<&'a str>,
+    /// Whether the secrets master key is loaded (never pass the key itself).
+    pub secrets_key_present: bool,
+    /// `SELECT rp_id, count(*) FROM credential GROUP BY rp_id`.
+    pub stored_rows: &'a [(Option<&'a str>, u64)],
+}
+
+/// Run the checks of an app with several relying parties. Never fails: a bad setting is a [`Problem`].
+/// Rows of an RP id that is no longer in the set are a problem ([`ProblemKind::KeysOfUnknownRpId`]).
+#[must_use]
+pub fn check_set(input: &SetInput<'_>) -> Report {
+    let mut report = Report::default();
+    if input.entries.is_empty() {
+        report.push(
+            ProblemKind::NoEntries,
+            "the relying party set has no entry".to_owned(),
+        );
+    }
+    let mut rp_ids: Vec<String> = Vec::new();
+    // Each host with the number of entries that have it.
+    let mut hosts: Vec<(String, usize)> = Vec::new();
+    for entry in input.entries {
+        let rp_id = normalized_domain(entry.rp_id);
+        if rp_id.is_empty() {
+            report.push(ProblemKind::RpIdNotSuffix, "an RP id is empty".to_owned());
+        }
+        let default = format!("https://{rp_id}");
+        let fallback = [default.as_str()];
+        let origins: &[&str] = if entry.origins.is_empty() {
+            &fallback
+        } else {
+            entry.origins
+        };
+        check_origins(&mut report, origins, &rp_id);
+        if rp_ids.contains(&rp_id) {
+            report.push(
+                ProblemKind::DuplicateRpId,
+                format!("the RP id \"{rp_id}\" is in two entries"),
+            );
+        } else {
+            add_hosts(&mut report, &mut hosts, origins);
+        }
+        rp_ids.push(rp_id);
+    }
+    check_set_url(&mut report, input.public_url, &rp_ids, &hosts);
+    if let Some(legacy) = input.legacy_rp_id
+        && !rp_ids.contains(&normalized_domain(legacy))
+    {
+        report.push(
+            ProblemKind::LegacyRpIdUnknown,
+            format!("the legacy RP id \"{legacy}\" is not an entry of the set"),
+        );
+    }
+    check_secrets_key(&mut report, input.secrets_key_present);
+    count_rows(&mut report, input.stored_rows, &rp_ids);
+    report
+}
+
+/// Add one entry's hosts (several origins of one entry may share a host).
+fn add_hosts(report: &mut Report, hosts: &mut Vec<(String, usize)>, origins: &[&str]) {
+    let mut own: Vec<String> = origins.iter().filter_map(|o| host_of(o.trim())).collect();
+    own.sort_unstable();
+    own.dedup();
+    for host in own {
+        if let Some((_, entries)) = hosts.iter_mut().find(|(h, _)| *h == host) {
+            *entries += 1;
+            report.push(
+                ProblemKind::DuplicateHost,
+                format!("the host \"{host}\" is in two entries"),
+            );
+        } else {
+            hosts.push((host, 1));
+        }
+    }
+}
+
+fn check_set_url(
+    report: &mut Report,
+    public_url: Option<&str>,
+    rp_ids: &[String],
+    hosts: &[(String, usize)],
+) {
+    let Some(url) = public_url.map(str::trim).filter(|u| !u.is_empty()) else {
+        if rp_ids.iter().any(|rp_id| rp_id != "localhost") {
+            report.push(
+                ProblemKind::PublicUrlMissing,
+                "the public URL is not set; set it to the main address users open".to_owned(),
+            );
+        }
+        return;
+    };
+    let Some(host) = host_of(url).filter(|h| !h.is_empty()) else {
+        report.push(
+            ProblemKind::PublicUrlInvalid,
+            "the public URL has no host; expected https://host/".to_owned(),
+        );
+        return;
+    };
+    if host.parse::<IpAddr>().is_ok() {
+        report.push(
+            ProblemKind::HostIsIpAddress,
+            format!(
+                "the public URL host \"{host}\" is an IP address; WebAuthn needs a domain name"
+            ),
+        );
+    } else if !hosts.iter().any(|(h, entries)| *h == host && *entries == 1) {
+        report.push(
+            ProblemKind::PublicUrlNotOneEntry,
+            format!("the public URL host \"{host}\" is not the host of exactly one entry"),
+        );
+    }
+}
+
+fn count_rows(report: &mut Report, stored: &[(Option<&str>, u64)], rp_ids: &[String]) {
+    for (rp_id, rows) in stored {
+        let rp_id = rp_id.filter(|r| !r.is_empty());
+        let known = rp_id.is_some_and(|r| rp_ids.contains(&normalized_domain(r)));
+        report.key_rows.push(KeyRows {
+            rp_id: rp_id.map(str::to_owned),
+            rows: *rows,
+            known,
+        });
+    }
+    let without: u64 = report
+        .key_rows
+        .iter()
+        .filter(|r| r.rp_id.is_none())
+        .map(|r| r.rows)
+        .sum();
+    if without > 0 {
+        report.push(
+            ProblemKind::KeysWithoutRpId,
+            format!(
+                "{without} stored credential rows have no rp_id; fill them with the legacy RP id"
+            ),
+        );
+    }
+    let unknown: u64 = report
+        .key_rows
+        .iter()
+        .filter(|r| r.rp_id.is_some() && !r.known)
+        .map(|r| r.rows)
+        .sum();
+    if unknown > 0 {
+        report.push(
+            ProblemKind::KeysOfUnknownRpId,
+            format!(
+                "{unknown} stored credential rows have an RP id of no entry; their users may look password-only"
+            ),
+        );
+    }
+}
+
+fn check_secrets_key(report: &mut Report, present: bool) {
+    if !present {
         report.push(
             ProblemKind::SecretsKeyMissing,
             "no secrets key: set it, or TOTP seeds cannot be stored".to_owned(),
         );
     }
-    report
+}
+
+/// A domain name as it is compared: lower case, no trailing dot.
+pub(crate) fn normalized_domain(name: &str) -> String {
+    let name = name.trim();
+    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 
 fn check_public_url(report: &mut Report, input: &Input<'_>, rp_id: &str) {
@@ -190,14 +408,14 @@ fn check_public_url(report: &mut Report, input: &Input<'_>, rp_id: &str) {
     }
 }
 
-fn check_origins(report: &mut Report, input: &Input<'_>, rp_id: &str) {
-    if input.origins.is_empty() {
+fn check_origins(report: &mut Report, origins: &[&str], rp_id: &str) {
+    if origins.is_empty() {
         report.push(
             ProblemKind::NoOrigins,
             "no allowed origin is configured".to_owned(),
         );
     }
-    for origin in input.origins {
+    for origin in origins {
         let origin = origin.trim();
         let host = host_of(origin).unwrap_or_default();
         let https = origin
@@ -231,7 +449,7 @@ fn host_of(url: &str) -> Option<String> {
     } else {
         host_port.split(':').next().unwrap_or_default()
     };
-    Some(host.trim_end_matches('.').to_ascii_lowercase())
+    Some(normalized_domain(host))
 }
 
 fn is_localhost(host: &str) -> bool {

@@ -16,6 +16,8 @@
 //! - `Required` gives a user without a primary factor [`Policy::Required::grace`] after the later
 //!   of the policy start and the account creation, then blocks until one is enrolled.
 //! - [`may_remove`] refuses to remove the last primary factor under `Required`.
+//! - A user whose only primary factor is a key of another RP ID ([`Enrolled::webauthn_elsewhere`]) gets
+//!   [`Decision::UseOtherAddress`]: no session and no empty challenge.
 //!
 //! Passwordless passkeys (opt-in, `webauthn`): a user may turn passwordless sign-in on only with at
 //! least [`MIN_PASSKEYS_FOR_PASSWORDLESS`] passkeys enrolled ([`Enrolled::may_enable_passwordless`]), so
@@ -26,6 +28,7 @@
 use time::{Duration, OffsetDateTime};
 
 use crate::federation::Assurance;
+use crate::readiness::normalized_domain;
 
 /// A kind of second factor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,7 +61,8 @@ impl Factor {
 pub struct Enrolled {
     /// A confirmed TOTP seed exists.
     pub totp: bool,
-    /// Number of registered security keys and passkeys (passkeys included).
+    /// Number of registered security keys and passkeys (passkeys included). With several relying parties
+    /// (`webauthn::RelyingPartySet`), only those of the current RP ID.
     pub webauthn: usize,
     /// How many of those are discoverable passkeys (`Credential::discoverable`); at most `webauthn`.
     pub passkeys: usize,
@@ -66,13 +70,16 @@ pub struct Enrolled {
     pub passwordless: bool,
     /// Unused recovery codes left.
     pub recovery_codes: usize,
+    /// Security keys and passkeys of the *other* RP IDs still in the set: they cannot answer here, but the
+    /// account has a second factor. `0` for an app with one relying party. Never count a retired RP ID.
+    pub webauthn_elsewhere: usize,
 }
 
 impl Enrolled {
-    /// Whether any primary factor (TOTP or WebAuthn) is enrolled.
+    /// Whether any primary factor (TOTP, or WebAuthn under any RP ID of the set) is enrolled.
     #[must_use]
     pub fn has_primary(&self) -> bool {
-        self.totp || self.webauthn > 0
+        self.totp || self.webauthn > 0 || self.webauthn_elsewhere > 0
     }
 
     /// Whether the user may turn passwordless sign-in on: at least [`MIN_PASSKEYS_FOR_PASSWORDLESS`]
@@ -147,6 +154,9 @@ pub enum Decision {
     /// A passkey sign-in for an account that has not turned passwordless on: refuse it (the user
     /// signs in with the password step).
     PasswordlessOff,
+    /// The account's only factor is a security key or passkey of another relying party: no session and no
+    /// challenge. The user signs in at the address where they registered it.
+    UseOtherAddress,
 }
 
 /// How the user proved the first step of a login.
@@ -185,7 +195,12 @@ pub enum Login {
 #[must_use]
 pub fn decide(policy: Policy, account: &Account, now: OffsetDateTime) -> Decision {
     if account.enrolled.has_primary() {
-        return Decision::Challenge(account.enrolled.factors());
+        let factors = account.enrolled.factors();
+        return if factors.is_empty() {
+            Decision::UseOtherAddress
+        } else {
+            Decision::Challenge(factors)
+        };
     }
     match policy {
         Policy::Off | Policy::Optional => Decision::Proceed,
@@ -234,9 +249,18 @@ pub const fn may_offer_email_sign_in(policy: Policy) -> bool {
 /// ([`Factor::Passkey`]) stays.
 ///
 /// `enrolled` is the state *before* the removal; for WebAuthn and Passkey the call removes one
-/// credential.
+/// credential. With several relying parties pass `key` for those two: the removed key may belong to
+/// another address than the current one. `None` means it is one of `enrolled.webauthn`.
 #[must_use]
-pub fn may_remove(policy: Policy, enrolled: &Enrolled, factor: Factor) -> bool {
+pub fn may_remove(
+    policy: Policy,
+    enrolled: &Enrolled,
+    factor: Factor,
+    key: Option<&KeyRemoval<'_>>,
+) -> bool {
+    if let Some(key) = key.filter(|_| matches!(factor, Factor::WebAuthn | Factor::Passkey)) {
+        return may_remove_key(policy, enrolled, factor, key);
+    }
     if factor == Factor::Passkey && enrolled.passwordless && enrolled.passkeys <= 1 {
         return false;
     }
@@ -244,10 +268,68 @@ pub fn may_remove(policy: Policy, enrolled: &Enrolled, factor: Factor) -> bool {
         return true;
     }
     let remaining = match factor {
-        Factor::Totp => enrolled.webauthn,
-        _ => usize::from(enrolled.totp) + enrolled.webauthn.saturating_sub(1),
+        Factor::Totp => enrolled.webauthn + enrolled.webauthn_elsewhere,
+        _ => {
+            usize::from(enrolled.totp)
+                + enrolled.webauthn.saturating_sub(1)
+                + enrolled.webauthn_elsewhere
+        }
     };
     remaining > 0
+}
+
+/// How many keys of one user exist under one RP ID of the set (`webauthn::RelyingPartySet::keys_per_rp_id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpIdKeys<'a> {
+    /// The RP ID.
+    pub rp_id: &'a str,
+    /// Security keys and passkeys.
+    pub keys: usize,
+    /// How many of those are discoverable passkeys.
+    pub passkeys: usize,
+}
+
+/// The key [`may_remove`] is asked about, when the app has several relying parties.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyRemoval<'a> {
+    /// The removed row's `Credential::rp_id`.
+    pub rp_id: &'a str,
+    /// One entry per RP ID of the set, counted before the removal.
+    pub counts: &'a [RpIdKeys<'a>],
+}
+
+/// Passwordless keeps a passkey on every address that has one; `Required` keeps one factor anywhere. A key
+/// of an RP ID that left the set is dead, so removing it loses nothing.
+fn may_remove_key(
+    policy: Policy,
+    enrolled: &Enrolled,
+    factor: Factor,
+    key: &KeyRemoval<'_>,
+) -> bool {
+    let removed = normalized_domain(key.rp_id);
+    let there = key
+        .counts
+        .iter()
+        .find(|c| normalized_domain(c.rp_id) == removed);
+    // A blank row with no `""` entry is counted under the legacy RP ID: guard it as a usable key.
+    if there.is_none() && !removed.is_empty() {
+        return true;
+    }
+    if factor == Factor::Passkey && enrolled.passwordless && there.is_none_or(|c| c.passkeys <= 1) {
+        return false;
+    }
+    if !matches!(policy, Policy::Required { .. }) {
+        return true;
+    }
+    // Rows without an RP ID (`""`) work nowhere, so they are never the factor that is left.
+    let usable: usize = key
+        .counts
+        .iter()
+        .filter(|c| !c.rp_id.is_empty())
+        .map(|c| c.keys)
+        .sum();
+    let blank_entry = removed.is_empty() && there.is_some();
+    usize::from(enrolled.totp) + usable.saturating_sub(usize::from(!blank_entry)) > 0
 }
 
 #[cfg(test)]
@@ -415,27 +497,39 @@ mod tests {
     #[test]
     fn the_last_passkey_stays_while_passwordless_is_on() {
         for policy in [Policy::Off, Policy::Optional, required(0, 0)] {
-            assert!(!may_remove(policy, &passkeys(1, true), Factor::Passkey));
-            assert!(may_remove(policy, &passkeys(2, true), Factor::Passkey));
+            assert!(!may_remove(
+                policy,
+                &passkeys(1, true),
+                Factor::Passkey,
+                None
+            ));
+            assert!(may_remove(
+                policy,
+                &passkeys(2, true),
+                Factor::Passkey,
+                None
+            ));
         }
         // off: the last passkey may go (under Optional)
         assert!(may_remove(
             Policy::Optional,
             &passkeys(1, false),
-            Factor::Passkey
+            Factor::Passkey,
+            None
         ));
         // under Required the last primary factor still stays
         assert!(!may_remove(
             required(0, 0),
             &passkeys(1, false),
-            Factor::Passkey
+            Factor::Passkey,
+            None
         ));
         // a second-factor key is not a passkey
         let mixed = Enrolled {
             webauthn: 2,
             ..passkeys(1, true)
         };
-        assert!(may_remove(Policy::Optional, &mixed, Factor::WebAuthn));
+        assert!(may_remove(Policy::Optional, &mixed, Factor::WebAuthn, None));
     }
 
     #[test]
@@ -497,26 +591,31 @@ mod tests {
             webauthn: 1,
             ..none()
         };
-        assert!(!may_remove(p, &only_key, Factor::WebAuthn));
+        assert!(!may_remove(p, &only_key, Factor::WebAuthn, None));
         let two_keys = Enrolled {
             webauthn: 2,
             ..none()
         };
-        assert!(may_remove(p, &two_keys, Factor::WebAuthn));
+        assert!(may_remove(p, &two_keys, Factor::WebAuthn, None));
         let both = Enrolled {
             totp: true,
             webauthn: 1,
             recovery_codes: 0,
             ..none()
         };
-        assert!(may_remove(p, &both, Factor::Totp));
-        assert!(may_remove(p, &both, Factor::WebAuthn));
+        assert!(may_remove(p, &both, Factor::Totp, None));
+        assert!(may_remove(p, &both, Factor::WebAuthn, None));
         let only_totp = Enrolled {
             totp: true,
             ..none()
         };
-        assert!(!may_remove(p, &only_totp, Factor::Totp));
-        assert!(may_remove(p, &only_totp, Factor::RecoveryCode));
-        assert!(may_remove(Policy::Optional, &only_key, Factor::WebAuthn));
+        assert!(!may_remove(p, &only_totp, Factor::Totp, None));
+        assert!(may_remove(p, &only_totp, Factor::RecoveryCode, None));
+        assert!(may_remove(
+            Policy::Optional,
+            &only_key,
+            Factor::WebAuthn,
+            None
+        ));
     }
 }
