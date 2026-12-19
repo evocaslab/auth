@@ -155,6 +155,38 @@ fn debug_prints_ids_only() {
 }
 
 #[test]
+fn threads_creating_one_file_get_one_winner_and_no_error() {
+    const THREADS: usize = 8;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = format!("{}\n", line(1));
+    for round in 0..50 {
+        let path = dir.path().join(format!("app-{round}.kek"));
+        let start = std::sync::Barrier::new(THREADS);
+        let written = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        key_ring::create_file(&path, &text).expect("no error")
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("joins"))
+                .filter(|&won| won)
+                .count()
+        });
+        assert_eq!(written, 1);
+    }
+    assert_eq!(
+        fs::read_dir(dir.path()).expect("dir").count(),
+        50,
+        "no staged file is left"
+    );
+}
+
+#[test]
 fn a_new_file_is_private_and_never_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sub").join("app.kek");

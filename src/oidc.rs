@@ -6,6 +6,8 @@
 //! The crate does no HTTP and keeps no state. The app fetches the provider metadata (discovery) and runs
 //! the token request with its own client (a closure or a type implementing `openidconnect::SyncHttpClient`;
 //! it must not follow redirects), and it stores the [`Pending`] login between the redirect and the callback.
+//! An app with several processes keeps pending logins in shared storage and consumes a row atomically
+//! ([`PendingLogins`] is memory in one process).
 //!
 //! Flow:
 //!
@@ -24,7 +26,8 @@
 //! - the pending login is not older than [`PENDING_TTL`] and was started at this issuer (a login started
 //!   at one provider is never finished at another: mix-up);
 //! - `state` equals the pending one (constant time); when the callback carries `iss` (RFC 9207) it equals
-//!   the issuer, and [`Provider::require_callback_iss`] makes it mandatory;
+//!   the issuer; it is mandatory when the provider's metadata says it sends it
+//!   (`authorization_response_iss_parameter_supported`), and [`Provider::require_callback_iss`] overrides that;
 //! - the code is exchanged with the pending PKCE verifier, so the issuer refuses a code from another login;
 //! - the ID token is signed with `RS256` or `ES256` by a key of the provider's JWKS (`alg: none`, `HS256`,
 //!   and every other algorithm are refused, also when the key is the provider's public key); `iss` is the
@@ -34,12 +37,11 @@
 //! # Examples
 //!
 //! ```no_run
-//! use auth::oidc::{Callback, Provider};
-//! use openidconnect::core::CoreProviderMetadata;
+//! use auth::oidc::{Callback, Metadata, Provider};
 //! use time::OffsetDateTime;
 //!
 //! # fn run(
-//! #     metadata: CoreProviderMetadata,
+//! #     metadata: Metadata, // `Metadata::discover`
 //! #     http: impl openidconnect::SyncHttpClient,
 //! #     callback: Callback,
 //! # ) -> Result<(), auth::oidc::Error> {
@@ -60,13 +62,16 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
 use openidconnect::core::{
-    CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata,
+    CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
+    CoreClientAuthMethod, CoreGrantType, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType,
+    CoreSubjectIdentifierType,
 };
 use openidconnect::url::Url;
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, SyncHttpClient,
-    TokenResponse as _,
+    AdditionalProviderMetadata, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, Nonce, PkceCodeChallenge, PkceCodeVerifier,
+    ProviderMetadata, RedirectUrl, SyncHttpClient, TokenResponse as _,
 };
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -78,6 +83,32 @@ pub const STEP_UP_MAX_AGE: Duration = Duration::minutes(10);
 
 /// How long a [`Pending`] login lives between the redirect and the callback: ten minutes.
 pub const PENDING_TTL: Duration = Duration::minutes(10);
+
+/// The discovery field `openidconnect`'s core metadata drops.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssMetadata {
+    /// The provider sends `iss` on the authorization response (RFC 9207). Absent means no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_response_iss_parameter_supported: Option<bool>,
+}
+
+impl AdditionalProviderMetadata for IssMetadata {}
+
+/// `OpenID` Connect Core provider metadata that keeps [`IssMetadata`]: `Metadata::discover`, or built by hand.
+pub type Metadata = ProviderMetadata<
+    IssMetadata,
+    CoreAuthDisplay,
+    CoreClientAuthMethod,
+    CoreClaimName,
+    CoreClaimType,
+    CoreGrantType,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm,
+    CoreJsonWebKey,
+    CoreResponseMode,
+    CoreResponseType,
+    CoreSubjectIdentifierType,
+>;
 
 type Client = CoreClient<
     EndpointSet,
@@ -305,14 +336,15 @@ fn from_chrono(t: DateTime<Utc>) -> Option<OffsetDateTime> {
 }
 
 impl Provider {
-    /// A provider from its metadata (`CoreProviderMetadata::discover`, or built by hand) and this app's
-    /// client at it. `client_secret` is `None` for a public client. The redirect URI is the callback route.
+    /// A provider from its metadata (`Metadata::discover`, or built by hand) and this app's client at it.
+    /// `client_secret` is `None` for a public client. The redirect URI is the callback route. A callback
+    /// without `iss` is refused when the metadata says the provider sends it.
     ///
     /// # Errors
     ///
     /// [`Error::Config`] when the redirect URI is not a URL.
     pub fn new(
-        metadata: CoreProviderMetadata,
+        metadata: Metadata,
         client_id: &str,
         client_secret: Option<&str>,
         redirect_uri: &str,
@@ -320,6 +352,10 @@ impl Provider {
         let issuer = metadata.issuer().as_str().to_owned();
         let redirect = RedirectUrl::new(redirect_uri.to_owned())
             .map_err(|e| Error::Config(format!("redirect uri: {e}")))?;
+        let require_callback_iss = metadata
+            .additional_metadata()
+            .authorization_response_iss_parameter_supported
+            == Some(true);
         let client = CoreClient::from_provider_metadata(
             metadata,
             ClientId::new(client_id.to_owned()),
@@ -329,12 +365,12 @@ impl Provider {
         Ok(Self {
             client,
             issuer,
-            require_callback_iss: false,
+            require_callback_iss,
         })
     }
 
-    /// Refuse a callback without the `iss` parameter of RFC 9207 (default: accept it when absent, refuse it
-    /// when it names another issuer). Turn it on for a provider that sends it.
+    /// Whether to refuse a callback without the `iss` parameter of RFC 9207. The default follows the
+    /// metadata (see [`Provider::new`]); an `iss` naming another issuer is always refused.
     #[must_use]
     pub fn require_callback_iss(mut self, required: bool) -> Self {
         self.require_callback_iss = required;
