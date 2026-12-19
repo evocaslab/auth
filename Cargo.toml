@@ -38,7 +38,7 @@ testkit = []
 argon2 = "0.6.0"
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 axum-extra = { version = "0.12.6", optional = true, default-features = false, features = ["cookie"] }
-chacha20poly1305 = "0.11.0"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 # Only for the time type `openidconnect` takes (`set_time_fn`); already in its tree.
 chrono = { version = "0.4", optional = true, default-features = false }
 getrandom = "0.4.3"
