@@ -8,7 +8,7 @@ their own framework and storage. It is part of [evocaslab](https://github.com/ev
   and the policy for adding and removing factors.
 - **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
   web stack. Each security rule the library promises is asserted by a test in
-  [`tests/practices.rs`](tests/practices.rs).
+  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
@@ -44,7 +44,7 @@ auth = { git = "https://github.com/evocaslab/auth", tag = "v0.12.0", package = "
 
 ## Use
 
-What it is for, step by step: [docs/use-cases.md](docs/use-cases.md).
+What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/auth/blob/main/docs/use-cases.md).
 
 | Module | What |
 | --- | --- |
@@ -84,7 +84,7 @@ assert!(hasher.verify("correct horse battery", &phc));
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
 `webauthn` module (pulls in `webauthn-rs-core`, MPL-2.0, with `p256`, `p384`, `url`, `serde`, `serde_json`; needs
 Rust 1.89, the crate's minimum); `oidc` adds the `oidc` module (pulls in `openidconnect` 4, MIT, without an HTTP client, with `chrono`, `serde`,
-`serde_json`; see [docs/decisions/0004](docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
+`serde_json`; see [docs/decisions/0004](https://github.com/evocaslab/auth/blob/main/docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`);
 `testkit` (no dependencies, for `[dev-dependencies]`) adds attack checks an app runs against its own sign-in routes:
 implement `testkit::App`, then `testkit::run(fresh_app, &Limits::default()).assert_passed()`. It probes equal answers
@@ -135,7 +135,7 @@ await fetch(url, { method: "POST", body: JSON.stringify(credential.toJSON()) });
 ```
 
 Why `webauthn-rs-core` and what the wrapper checks itself:
-[docs/decisions/0002](docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
+[docs/decisions/0002](https://github.com/evocaslab/auth/blob/main/docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
 unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
 the `webauthn` module doc says how to count and, if wanted, convert stored rows.
 Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
@@ -144,28 +144,28 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
 `Enrolled` from `set.key_counts(..)`. The `webauthn` module doc ("Several relying parties") has the
-one-time column migration; [decision 0003](docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
+one-time column migration; [decision 0003](https://github.com/evocaslab/auth/blob/main/docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
 
 ## Upgrading
 
 1. Change `version` (crates.io) or `tag = "vX.Y.Z"` (git) in your `Cargo.toml`, then run
    `cargo update -p evocaslab-auth`.
-2. Read [CHANGELOG.md](CHANGELOG.md) between the two versions, the **Migration** lines first.
+2. Read [CHANGELOG.md](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md) between the two versions, the **Migration** lines first.
 3. Run your app's tests; if they fail, stay on the old version and open an issue.
 
 A fix needed in the library is a pull request here and a new patch release, rather than a `[patch]` in your app.
 
 ## Use with AI agents
 
-The repo ships one agent skill, [skills/auth/SKILL.md](skills/auth/SKILL.md): which module serves which login step,
+The repo ships one agent skill, [skills/auth/SKILL.md](https://github.com/evocaslab/auth/blob/main/skills/auth/SKILL.md): which module serves which login step,
 how to add the dependency, and the rules an app must keep around the library. It runs no scripts and fetches nothing.
 Copy the `skills/auth` folder into your agent's skills directory (for Claude Code, `.claude/skills/`) to use it; it
 targets auth 0.5 or later. The library has no CLI, so there is no `--json` contract; the API reference is
-`cargo doc --open --all-features`. This repo's own rules for agents that develop it are in [AGENTS.md](AGENTS.md).
+`cargo doc --open --all-features`. This repo's own rules for agents that develop it are in [AGENTS.md](https://github.com/evocaslab/auth/blob/main/AGENTS.md).
 
 ## Security
 
-Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says; it also lists the known advisories in the
+Report a vulnerability privately, as [SECURITY.md](https://github.com/evocaslab/auth/blob/main/SECURITY.md) says; it also lists the known advisories in the
 dependency tree and why they stay. The gate runs `cargo deny` over the dependencies, and GitHub code scanning and
 Dependabot watch the repo.
 
@@ -215,10 +215,17 @@ Generated from `needs.yaml` (`needs render`).
 | `crates.io,static.crates.io,github.com` (network) | develop, test, ci, release | required | the first build fetches crates and the advisory db; releases push a tag |
 <!-- needs:end -->
 
+## How this is built
+
+Most of this code and documentation is written by AI coding agents (Claude Code and others) under the maintainer's
+direction. Changes pass the repository's automated checks before they land: tests, lints, secret and dependency scans.
+Not every line is reviewed by a person. The working rules are in [AGENTS.md](https://github.com/evocaslab/auth/blob/main/AGENTS.md).
+
 ## License
 
-Either of the Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT license ([LICENSE-MIT](LICENSE-MIT)),
-at your option (SPDX: `MIT OR Apache-2.0`).
+Code, schemas and examples: licensed under either of the Apache License 2.0 ([LICENSE-APACHE](https://github.com/evocaslab/auth/blob/main/LICENSE-APACHE))
+or the MIT license ([LICENSE-MIT](https://github.com/evocaslab/auth/blob/main/LICENSE-MIT)), at your option (SPDX: `MIT OR Apache-2.0`). Documentation:
+CC BY 4.0. The name and logo are not licensed; see [TRADEMARKS.md](https://github.com/evocaslab/auth/blob/main/TRADEMARKS.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

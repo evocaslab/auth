@@ -124,7 +124,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - In `sign_in`, every wrong password costs one Argon2 verification and gets one answer, nobody can lock another
   person's account, and a pending sign-in never changes factors once one is confirmed (`tests/sign_in.rs`).
 - No module reads the clock, the environment or a database: the app passes `now` and implements the traits. One
-  exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`).
+  exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`). The `testkit` feature also times sign-in calls for its
+  same-cost check (`src/testkit.rs`).
 - A stored credential signs in only for the user it belongs to: the WebAuthn library checks neither the owner nor the
   user handle, `src/webauthn.rs` does (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
 - A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519, RSA over

@@ -6,11 +6,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 bad=0
-if grep -rnE 'SystemTime::now|Instant::now|OffsetDateTime::now|Utc::now|Local::now|std::env::var|env::var\(' src; then
+# Two clock reads are meant: the ceremony expiry (ARCHITECTURE.md, Invariants) and the testkit's timing check.
+if grep -rnE 'SystemTime::now|Instant::now|OffsetDateTime::now|Utc::now|Local::now|std::env::var|env::var\(' src |
+  grep -vE -e '^[^:]+:[0-9]+: *//' -e '^src/webauthn\.rs:[0-9]+: +SystemTime::now\(\)$' \
+    -e '^src/testkit\.rs:[0-9]+: +let start = Instant::now\(\);$'; then
   echo "boundary: src/ reads the clock or the environment; the app passes them in" >&2
   bad=1
 fi
-if grep -nE '^(reqwest|hyper|ureq|tokio|async-std|sqlx|diesel|rusqlite|postgres|redis|lettre)[ .=]' Cargo.toml; then
+# Dev-dependencies never reach the app, so a test runtime there is fine.
+if awk '/^\[/ { dev = /dev-dependencies/ } !dev { print NR ":" $0 }' Cargo.toml |
+  grep -E '^[0-9]+:(reqwest|hyper|ureq|tokio|async-std|sqlx|diesel|rusqlite|postgres|redis|lettre)[ .=]'; then
   echo "boundary: Cargo.toml declares a network, runtime or database crate; the app owns those" >&2
   bad=1
 fi
