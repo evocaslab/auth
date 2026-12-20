@@ -1,6 +1,6 @@
 ---
 id: 0003-passkeys-on-several-hosts
-status: proposed
+status: accepted
 date: 2026-12-08
 reopen_when: several apps start to share one account and credential store, one app needs one passkey on unrelated domains, or browsers change the RP ID or related origin rules
 ---
@@ -8,6 +8,9 @@ reopen_when: several apps start to share one account and credential store, one a
 # 0003: Passkeys on more than one host: a set of relying parties, the RP ID stored per credential
 
 ## Context
+
+Accepted on 2026-12-11: the maintainer chose the scope "per app" (a list of hosts, each with its own RP ID, the RP ID
+stored with each key; no parent shared by separate apps).
 
 An app may be reached at several hosts (`app-a.example.com`, a private-network name, `localhost` in development). A
 browser allows an RP ID only if it equals the page's domain or is a registrable domain suffix of it, so never a public
