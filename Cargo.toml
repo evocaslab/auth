@@ -55,7 +55,7 @@ serde_json = { version = "1.0.157", optional = true }
 time = { version = "0.3.55", default-features = false }
 url = { version = "2.5", optional = true }
 # Exact pin: this is the library's "experts only" API, which may change in a patch release.
-webauthn-rs-core = { version = "=0.6.2", optional = true }
+webauthn-rs-core = { version = "=0.6.3", optional = true }
 # Only to recover the `y` coordinate of an elliptic public key stored compressed.
 p256 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
 p384 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
