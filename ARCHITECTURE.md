@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-19.
+Reviewed against the code on 2026-12-20.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -86,7 +86,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/key_ring.rs` | envelope encryption for an app's own record layout: `KeyRing` of key-encryption keys, its `0600` file, data-key wrap, value `encrypt` / `decrypt`, `associated_data` framing |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
-| `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text; no storage, no clock, pure |
+| `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text, `policy_cap(facts, rules)` and `raise`; no storage, no clock, pure |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
@@ -146,8 +146,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   (`src/federation.rs` tests, `tests/practices.rs`).
 - A session ends at its idle timeout or its absolute lifetime, whichever comes first; activity never extends the
   lifetime, and the cleanup bounds select exactly the expired sessions (`src/session.rs` tests, `tests/practices.rs`).
-- A capped session holds the user's rights ∩ its cap, administrators included; no operation widens a cap, and an
-  unknown column text is refused (`tests/session_cap.rs`, `tests/practices.rs`).
+- A capped session holds the user's rights ∩ its cap, administrators included; no operation widens a cap, an
+  unknown column text is refused, `policy_cap` defaults to full, and `raise` recomputes only the policy part, never
+  exceeds `user_cap` and says to rotate the session id (`tests/session_cap.rs`, `tests/practices.rs`).
 - A sealed file opens only under the master key, label and context ids that sealed it; every item has its own data
   key, and the stored layout does not change (`tests/sealed.rs`, `tests/practices.rs`).
 - A key ring's file and what its keys wrapped or sealed stay readable; a ring file open to group or others is refused,

@@ -10,6 +10,10 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `session_cap::{policy_cap, raise, Facts, Rules, Rule, Condition, Method, PasskeyAttachment, SecondFactor, Device, RaiseOutcome}`:
+  policy cap from sign-in facts (default rules give `Cap::full()`) and in-place raise that recomputes only the policy
+  part, never exceeds `user_cap`, and requires rotating the session id (`RaiseOutcome::Raised { rotate_session_id: true, .. }`).
+
 - `webauthn::RelyingPartySet` and `KeyCounts`: passkeys for one app reached at several hosts, one relying
   party per RP ID, picked by the request's host (`Error::UnknownHost`, `Error::NoCredentialForHost`,
   `PasswordlessError::OtherRelyingParty`). `RelyingParty::rp_id()`. `readiness::check_set` checks a set and

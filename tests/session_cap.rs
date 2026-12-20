@@ -1,7 +1,10 @@
 //! The laws of `session_cap`, one test each. Caps and classes are few, so every combination is
 //! checked rather than sampled.
 
-use auth::session_cap::{Cap, Class};
+use auth::session_cap::{
+    Cap, Class, Condition, Device, Facts, Method, PasskeyAttachment, RaiseOutcome, Rule, Rules,
+    SecondFactor, policy_cap, raise,
+};
 
 /// All sixteen caps.
 fn caps() -> Vec<Cap> {
@@ -164,5 +167,218 @@ fn unknown_or_newer_text_is_an_error() {
         "v1:class:read ",
     ] {
         assert!(Cap::from_column(Some(text)).is_err(), "{text:?}");
+    }
+}
+
+fn all_facts() -> Vec<Facts> {
+    let methods = [
+        Method::Password,
+        Method::EmailLink,
+        Method::Federated,
+        Method::Passkey {
+            user_verified: false,
+            attachment: PasskeyAttachment::Platform,
+        },
+        Method::Passkey {
+            user_verified: true,
+            attachment: PasskeyAttachment::Platform,
+        },
+        Method::Passkey {
+            user_verified: true,
+            attachment: PasskeyAttachment::CrossPlatform,
+        },
+        Method::Passkey {
+            user_verified: false,
+            attachment: PasskeyAttachment::Unknown,
+        },
+    ];
+    let second_factors = [
+        SecondFactor::None,
+        SecondFactor::Totp,
+        SecondFactor::SecurityKey,
+        SecondFactor::RecoveryCode,
+        SecondFactor::ProviderMfa,
+    ];
+    let devices = [Device::Known, Device::New];
+    let mut out = Vec::new();
+    for method in methods {
+        for second_factor in second_factors {
+            for device in devices {
+                out.push(Facts {
+                    method,
+                    second_factor,
+                    device,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn default_rules_give_a_full_cap() {
+    let rules = Rules::default();
+    assert!(rules.is_empty());
+    assert!(rules.rules().is_empty());
+    for facts in all_facts() {
+        assert_eq!(policy_cap(&facts, &rules), Cap::full(), "{facts:?}");
+    }
+}
+
+#[test]
+fn raise_never_allows_a_class_that_user_cap_refuses() {
+    let facts = Facts {
+        method: Method::Passkey {
+            user_verified: true,
+            attachment: PasskeyAttachment::Platform,
+        },
+        second_factor: SecondFactor::None,
+        device: Device::Known,
+    };
+    for policy in caps() {
+        let rules = Rules::new([Rule::new(Condition::Device(Device::Known), policy)]);
+        for current in caps() {
+            for user_cap in caps() {
+                let outcome = raise(current, user_cap, &facts, &rules);
+                let result = outcome.cap();
+                for k in Class::ALL {
+                    assert!(
+                        !result.allows(k) || user_cap.allows(k),
+                        "current={current:?}, user_cap={user_cap:?}, policy={policy:?}, k={k:?}"
+                    );
+                }
+                assert_eq!(outcome.rotate_session_id(), outcome.is_raised());
+            }
+        }
+    }
+}
+
+#[test]
+fn weaker_proof_than_the_rule_asks_for_does_not_raise() {
+    // New device: read-only unless a user-verified passkey is used.
+    let rules = Rules::default().with_rule(Rule::new(
+        Condition::and([
+            Condition::Device(Device::New),
+            Condition::negated(Condition::MethodVerifiedPasskey),
+        ]),
+        Cap::read_only(),
+    ));
+
+    let initial_facts = Facts {
+        method: Method::Password,
+        second_factor: SecondFactor::Totp,
+        device: Device::New,
+    };
+    let initial = policy_cap(&initial_facts, &rules);
+    assert_eq!(initial, Cap::read_only());
+
+    // Re-proving with TOTP or an unverified passkey or an e-mail link does not raise.
+    for weaker in [
+        initial_facts,
+        Facts {
+            method: Method::EmailLink,
+            second_factor: SecondFactor::None,
+            device: Device::New,
+        },
+        Facts {
+            method: Method::Passkey {
+                user_verified: false,
+                attachment: PasskeyAttachment::CrossPlatform,
+            },
+            second_factor: SecondFactor::None,
+            device: Device::New,
+        },
+    ] {
+        let outcome = raise(initial, Cap::full(), &weaker, &rules);
+        assert_eq!(outcome, RaiseOutcome::Unchanged(Cap::read_only()));
+        assert!(!outcome.is_raised());
+        assert!(!outcome.rotate_session_id());
+    }
+
+    // A verified passkey raises to full and requires rotating the session id.
+    let verified_passkey = Facts {
+        method: Method::Passkey {
+            user_verified: true,
+            attachment: PasskeyAttachment::CrossPlatform,
+        },
+        second_factor: SecondFactor::None,
+        device: Device::New,
+    };
+    let raised = raise(initial, Cap::full(), &verified_passkey, &rules);
+    assert_eq!(
+        raised,
+        RaiseOutcome::Raised {
+            cap: Cap::full(),
+            rotate_session_id: true,
+        }
+    );
+    assert!(raised.is_raised());
+    assert!(raised.rotate_session_id());
+    assert_eq!(raised.cap(), Cap::full());
+}
+
+#[test]
+fn raise_recomputes_only_the_policy_part_and_keeps_user_cap() {
+    let rules = Rules::new([Rule::new(
+        Condition::and([
+            Condition::MethodFederated,
+            Condition::negated(Condition::HasSecondFactor),
+        ]),
+        Cap::of([Class::Read, Class::SensitiveRead, Class::Write]),
+    )]);
+    let user_cap = Cap::of([Class::Read, Class::Write]);
+    let federated_single = Facts {
+        method: Method::Federated,
+        second_factor: SecondFactor::None,
+        device: Device::Known,
+    };
+    let current = user_cap.narrow(policy_cap(&federated_single, &rules));
+    assert_eq!(current, user_cap);
+
+    // Even with a stronger proof, user_cap still blocks SensitiveRead and Manage.
+    let with_mfa = Facts {
+        method: Method::Federated,
+        second_factor: SecondFactor::ProviderMfa,
+        device: Device::Known,
+    };
+    let outcome = raise(current, user_cap, &with_mfa, &rules);
+    assert_eq!(outcome, RaiseOutcome::Unchanged(user_cap));
+    assert!(!outcome.rotate_session_id());
+
+    // When user_cap allows Write + Manage and policy blocked Manage, raising unlocks Manage.
+    let user_write_manage = Cap::of([Class::Read, Class::Write, Class::Manage]);
+    let capped = user_write_manage.narrow(policy_cap(&federated_single, &rules));
+    assert_eq!(capped, Cap::of([Class::Read, Class::Write]));
+    let outcome = raise(capped, user_write_manage, &with_mfa, &rules);
+    assert_eq!(
+        outcome,
+        RaiseOutcome::Raised {
+            cap: user_write_manage,
+            rotate_session_id: true,
+        }
+    );
+}
+
+#[test]
+fn rule_order_does_not_matter_and_all_conditions_match_as_documented() {
+    let r1 = Rule::new(
+        Condition::or([
+            Condition::MethodPassword,
+            Condition::MethodEmailLink,
+            Condition::SecondFactor(SecondFactor::RecoveryCode),
+        ]),
+        Cap::of([Class::Read, Class::SensitiveRead, Class::Write]),
+    );
+    let r2 = Rule::new(
+        Condition::and([
+            Condition::MethodPasskey,
+            Condition::PasskeyAttachment(PasskeyAttachment::CrossPlatform),
+        ]),
+        Cap::of([Class::Read, Class::Write, Class::Manage]),
+    );
+    let forward = Rules::new([r1.clone(), r2.clone()]);
+    let reverse = Rules::new([r2, r1]);
+    for facts in all_facts() {
+        assert_eq!(policy_cap(&facts, &forward), policy_cap(&facts, &reverse));
     }
 }
