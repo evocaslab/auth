@@ -143,8 +143,9 @@ recovery codes when the first factor is enrolled, and call `may_remove` in the "
 
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
-`Enrolled` from `set.key_counts(..)`. The `webauthn` module doc ("Several relying parties") has the
-one-time column migration; [decision 0003](https://github.com/evocaslab/auth/blob/main/docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
+`Enrolled` from all of `set.key_counts(..)`. An app that stores credentials runs `readiness::check_set` at
+startup, also with one relying party (`check` sees no stored rows). The `webauthn` module doc ("Several relying
+parties") has the one-time column migration and when a rollback is safe; [decision 0003](https://github.com/evocaslab/auth/blob/main/docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
 
 ## Upgrading
 

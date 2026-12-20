@@ -56,7 +56,10 @@ lines first), then run the app's tests.
 - Recovery codes never satisfy a `Required` policy on their own; do not add a path that treats them as a factor.
 - Key a throttle by client address plus identity, never by a constant.
 - An RP ID is the narrowest domain covering one app's hosts, never shared by separate apps, and a key stays
-  bound to it: store `Credential::rp_id`; run `readiness::check` or `check_set` at startup.
+  bound to it: store `Credential::rp_id`; an app that stores credentials runs `readiness::check_set` at startup
+  (one entry for one relying party; `check` sees no stored rows).
+- Fill `Enrolled` from all of `KeyCounts`, `without_rp_id` included, or a row without an RP ID passes for a
+  spare key.
 
 ## Where to read more
 
