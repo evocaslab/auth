@@ -32,6 +32,7 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: raise MSRV to Rust 1.99.1 (matches `rust-toolchain.toml`). __Migration__: Rust 1.99.1 or newer (was 1.89).
 - Breaking: `oidc::Provider::new` takes `oidc::Metadata`, and refuses a callback without `iss` (RFC 9207) when the
   provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of
   `CoreProviderMetadata::discover`; metadata built by hand passes `oidc::IssMetadata::default()`.

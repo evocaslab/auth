@@ -83,7 +83,7 @@ assert!(hasher.verify("correct horse battery", &phc));
 
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
 `webauthn` module (pulls in `webauthn-rs-core`, MPL-2.0, with `p256`, `p384`, `url`, `serde`, `serde_json`; needs
-Rust 1.89, the crate's minimum); `oidc` adds the `oidc` module (pulls in `openidconnect` 4, MIT, without an HTTP client, with `chrono`, `serde`,
+Rust 1.99.1, the crate's minimum); `oidc` adds the `oidc` module (pulls in `openidconnect` 4, MIT, without an HTTP client, with `chrono`, `serde`,
 `serde_json`; see [docs/decisions/0004](https://github.com/evocaslab/auth/blob/main/docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`);
 `testkit` (no dependencies, for `[dev-dependencies]`) adds attack checks an app runs against its own sign-in routes:

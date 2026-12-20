@@ -4,7 +4,7 @@ name = "evocaslab-auth"
 version = "0.12.0"
 edition = "2024"
 # MSRV: raising it is a breaking change for consumers, note it in CHANGELOG.md.
-rust-version = "1.89"
+rust-version = "1.99.1"
 description = "evocaslab auth primitives: Argon2id passwords, TOTP, WebAuthn, second-factor policy, tokens, recovery codes, throttles, secrets at rest, e-mail"
 repository = "https://github.com/evocaslab/auth"
 license = "MIT OR Apache-2.0"
