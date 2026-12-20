@@ -37,13 +37,20 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
   provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of
   `CoreProviderMetadata::discover`; metadata built by hand passes `oidc::IssMetadata::default()`.
 - Breaking: `webauthn::Credential` has the new field `rp_id`, and a key is offered, excluded and accepted
-  only under that RP ID; `second_factor::Enrolled` has the new field `webauthn_elsewhere`; `may_remove` takes
+  only under that RP ID; `second_factor::Enrolled` has the new fields `webauthn_elsewhere` and
+  `webauthn_without_rp_id` (copy it from `KeyCounts::without_rp_id`, else `may_remove` takes a row without an RP
+  ID for a usable key); `may_remove` takes
   a fourth argument `Option<&KeyRemoval>`; an exhaustive match on `sign_in::Next` needs `UseOtherAddress`.
   __Migration__: __before deploying__, once, as a schema migration, add a nullable `rp_id` column and run
   `UPDATE .. SET rp_id = '<the RP id used so far>' WHERE rp_id IS NULL`; until then every existing key is
   refused, in an app with a single `RelyingParty` too. Read a remaining NULL as `""` (such a key works nowhere,
   but still counts as a factor in `key_counts`), run the `UPDATE` again after the rollout, and make the column
-  `NOT NULL` after the rollback window. Removing an RP ID from a set makes its keys dead and uncounted: an
+  `NOT NULL` after the rollback window. A rollback is safe only while every row's `rp_id` is NULL or the RP ID
+  the previous release used: deploy with that entry only, add new RP IDs once you will not roll back, and fix
+  forward after a key exists under one. Call `readiness::check_set` at startup, with one entry for one relying
+  party: `check` sees no stored rows. `RelyingParty::new` now drops a trailing dot from the RP ID, also in the
+  ceremony options and the default origin; a key registered under the dotted form (only from a page served at a
+  dotted host) no longer matches. Removing an RP ID from a set makes its keys dead and uncounted: an
   account whose only factor was one of them signs in with the password alone (`Off`, `Optional`) or is asked to
   enrol (`Required`), so move those users first; `check_set` reports leftover rows
   (`ProblemKind::KeysOfUnknownRpId`). An app with one relying

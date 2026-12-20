@@ -26,6 +26,10 @@
 //! is an entry), each entry's origins, and counts the stored credential rows per `rp_id`
 //! ([`Report::key_rows`]), rows without one ([`ProblemKind::KeysWithoutRpId`]) included.
 //!
+//! **An app that stores `WebAuthn` credentials calls [`check_set`], also with one relying party** (one entry,
+//! `legacy_rp_id` its RP ID). [`check`] sees no stored rows: it says ready while rows without an `rp_id` are
+//! refused at every sign-in.
+//!
 //! # Examples
 //!
 //! ```
@@ -172,6 +176,8 @@ impl Report {
 }
 
 /// Run all checks. Never fails: a bad setting is a [`Problem`].
+///
+/// It does not look at stored rows: an app that stores `WebAuthn` credentials calls [`check_set`] instead.
 #[must_use]
 pub fn check(input: &Input<'_>) -> Report {
     let mut report = Report::default();

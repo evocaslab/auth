@@ -55,11 +55,19 @@
 //!    `legacy_rp_id`; keep that RP id as an entry). Run steps 1 and 2 **before** deploying this release, an app
 //!    with a single [`RelyingParty`] too: a key whose row has no RP id is refused until it is filled.
 //! 3. Read a remaining NULL as `""`: it matches no relying party, so the key works nowhere (it still counts
-//!    as a factor in [`RelyingPartySet::key_counts`]). Instances of the previous release write such rows, during
-//!    a rolling deploy or after a rollback; run the `UPDATE` again after it.
+//!    as a factor in [`RelyingPartySet::key_counts`], and is never the spare that lets
+//!    [`may_remove`](crate::second_factor::may_remove) drop another). Instances of the previous release write
+//!    such rows, during a rolling deploy or after a rollback; run the `UPDATE` again after it.
 //! 4. Once the rollback window is over, make the column `NOT NULL`.
 //!
-//! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included.
+//! **A rollback is safe only while every row's `rp_id` is NULL or the RP ID the previous release used.** That
+//! release serves that one RP ID and ignores the column: a user whose keys are all under a new RP ID cannot
+//! use any of them, and its removal guard counts such keys, so it can let a user drop the one that works.
+//! So deploy with the old entry only, and add new entries once you will not roll back. Once a key exists under
+//! a new RP ID, fix forward.
+//!
+//! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included; an app with
+//! one relying party calls it too, since [`crate::readiness::check`] sees no rows.
 //!
 //! Flow: `start_registration` -> browser `navigator.credentials.create()` -> `finish_registration`;
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
@@ -653,6 +661,8 @@ impl RelyingParty {
         if !(id.is_ascii() && labels && domain) {
             return Err(refused("the RP id is not a valid ASCII domain"));
         }
+        // Kept without the trailing dot: it is the RP ID the browser gets and the default origin's host.
+        let id = id.strip_suffix('.').unwrap_or(&id).to_owned();
         Ok(Self {
             id,
             origins: Vec::new(),
@@ -691,7 +701,7 @@ impl RelyingParty {
     /// The RP ID as stored with each key and compared: lower case, no trailing dot.
     #[must_use]
     pub fn rp_id(&self) -> &str {
-        self.id.strip_suffix('.').unwrap_or(&self.id)
+        &self.id
     }
 
     /// Whether the row was registered under this RP ID.

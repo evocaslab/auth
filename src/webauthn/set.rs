@@ -46,10 +46,15 @@ struct Entry {
 pub struct KeyCounts {
     /// Keys and passkeys of this RP ID (`Enrolled::webauthn`). Also step-up's `has_passkey` (`> 0`).
     pub webauthn: usize,
-    /// How many of those are discoverable passkeys (`Enrolled::passkeys`).
+    /// How many of those are discoverable passkeys (`Enrolled::passkeys`). A row without an RP ID is never
+    /// one: it cannot sign in, so it is no spare.
     pub passkeys: usize,
     /// Keys of the other RP IDs still in the set (`Enrolled::webauthn_elsewhere`).
     pub elsewhere: usize,
+    /// How many of `webauthn` and `elsewhere` together are rows without an RP ID
+    /// (`Enrolled::webauthn_without_rp_id`). Always copy it: without it `may_remove` takes such a row for a
+    /// usable key.
+    pub without_rp_id: usize,
 }
 
 /// The host of a `Host` header without its port, as compared; `None` if it has no such form.
@@ -153,42 +158,43 @@ impl RelyingPartySet {
         self.legacy_rp_id.as_deref()
     }
 
-    /// The RP ID a row is counted under: its own, or for a row without one the legacy RP ID, else `""`.
-    fn counted_rp_id(&self, credential: &Credential) -> String {
-        let own = normalized_domain(&credential.rp_id);
-        match &self.legacy_rp_id {
-            Some(legacy) if own.is_empty() => legacy.clone(),
-            _ => own,
-        }
-    }
-
     /// Count one user's rows (`CredentialStore::list`) as seen from `current`. A row without an RP ID counts
     /// as one of the legacy RP ID, or without one as [`KeyCounts::elsewhere`]: it never reads as "no factor".
+    /// It works nowhere, so it is also in [`KeyCounts::without_rp_id`] and not in [`KeyCounts::passkeys`].
     /// Rows of an RP ID that left the set count nowhere.
     #[must_use]
     pub fn key_counts(&self, current: &RelyingParty, credentials: &[Credential]) -> KeyCounts {
         let mut counts = KeyCounts::default();
         for credential in credentials {
-            let rp_id = self.counted_rp_id(credential);
+            let own = normalized_domain(&credential.rp_id);
+            let blank = own.is_empty();
+            let rp_id = match &self.legacy_rp_id {
+                Some(legacy) if blank => legacy,
+                _ => &own,
+            };
             if rp_id == current.rp_id() {
                 counts.webauthn += 1;
-                counts.passkeys += usize::from(credential.discoverable);
-            } else if rp_id.is_empty() || self.entry(&rp_id).is_some() {
+                counts.passkeys += usize::from(credential.discoverable && !blank);
+            } else if blank || self.entry(rp_id).is_some() {
                 counts.elsewhere += 1;
+            } else {
+                continue;
             }
+            counts.without_rp_id += usize::from(blank);
         }
         counts
     }
 
     /// One user's rows per RP ID of the set, for [`may_remove`](crate::second_factor::may_remove). Rows
-    /// without an RP ID are read as in [`Self::key_counts`]; without a legacy RP ID they come last, under `""`.
+    /// without an RP ID come last, under `""`, with or without a legacy RP ID: they are never the key that
+    /// is left.
     #[must_use]
     pub fn keys_per_rp_id(&self, credentials: &[Credential]) -> Vec<RpIdKeys<'_>> {
         let count = |rp_id| {
             let own = || {
                 credentials
                     .iter()
-                    .filter(|c| self.counted_rp_id(c) == rp_id)
+                    .filter(|c| normalized_domain(&c.rp_id) == rp_id)
             };
             RpIdKeys {
                 rp_id,
