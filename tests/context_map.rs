@@ -1,6 +1,11 @@
 //! Drift check for the context map in `ARCHITECTURE.md`: every `src/` module is owned by exactly one context,
 //! every listed module exists, and an `identity` module imports nothing from `factors` or `sessions`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a failing test should panic with its cause"
+)]
+
 use std::collections::BTreeMap;
 use std::fs;
 

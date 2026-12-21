@@ -1,6 +1,11 @@
 //! The policy and readiness sides of several relying parties (`docs/decisions/0003-passkeys-on-several-hosts.md`):
 //! keys that exist only under another RP ID, removal guards per RP ID and the set-level readiness checks.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a failing test should panic with its cause"
+)]
+
 use auth::readiness::{ProblemKind, SetEntry, SetInput, check_set};
 use auth::second_factor::{
     Account, Decision, Enrolled, Factor, KeyRemoval, Policy, RpIdKeys, decide, may_remove,
