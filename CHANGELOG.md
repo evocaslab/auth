@@ -44,6 +44,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: `access`: the session `Cap` is the last AND of every check, structurally. `Rights::allows` and
+  `Rights::allows_anywhere` are no longer public; use `Rights::permits(cap, action, place)` and the new
+  `Rights::permits_anywhere(cap, action)`. `Rights::explain`, `Directory::holders`, `may_grant_role`,
+  `may_grant_assignment`, `may_change_group` and `may_manage_user` take a `Cap` (after the rights / before the action;
+  `may_manage_user` also refuses when the cap refuses `Class::Manage`), administrators included. New law
+  `access::laws::cap_is_the_last_and` in `run_all`. __Migration__: pass the session's cap to each call; `Cap::full()`
+  keeps the old uncapped answer where an app means "whatever the session".
 - Breaking: raise MSRV to Rust 1.99.1 (matches `rust-toolchain.toml`). __Migration__: Rust 1.99.1 or newer (was 1.89).
 - Breaking: `oidc::Provider::new` takes `oidc::Metadata`, and refuses a callback without `iss` (RFC 9207) when the
   provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of
