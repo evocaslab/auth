@@ -10,6 +10,10 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
+  `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
+  (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
+  `access::laws::run_all` (boundary at exactly `until`; rights only shrink as `now` grows).
 - Feature `access` (no dependencies): generic pure access evaluator (`access`: `Action` trait with `name`, `parse`,
   `has_place`, `class`; `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, and delegation checks
   `may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`) and `access::laws` test kit
