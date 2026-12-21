@@ -181,6 +181,12 @@ repos:
         files: ^(Cargo\.(toml|lock)|deny\.toml)$
         pass_filenames: false
         stages: [pre-push]
+    -   id: cargo-shear
+        name: cargo shear (unused dependencies)
+        entry: cargo shear
+        language: system
+        files: \.(rs|toml)$|^Cargo\.lock$
+        pass_filenames: false
 -   repo: local
     hooks:
     -   id: no-backlog-files

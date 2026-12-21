@@ -3,4 +3,4 @@ kind: component
 name: "T2 landing gate"
 tags: [tier]
 lane: Land
-description: "`just q-check` (fmt, clippy, doc, test, cargo deny, then the script checks) on the merged tree; CI `check` and `scan` (ommascan) run it again on push to main, pull requests and the merge queue. Blocks the landing."
+description: "`just q-check` (fmt, clippy, doc, test, cargo shear, cargo deny, then the script checks) on the merged tree; CI `check` and `scan` (ommascan) run it again on push to main, pull requests and the merge queue. Blocks the landing."
