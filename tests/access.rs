@@ -1,7 +1,7 @@
 //! Laws and behaviour of `auth::access` (feature `access`).
 
 use auth::access::{
-    Action, Assignment, Directory, Membership, Path, Place, Scope, laws, may_manage_user,
+    Action, Assignment, Directory, Membership, Path, Place, Scope, Template, laws, may_manage_user,
 };
 use auth::session_cap::{Cap, Class};
 
@@ -337,4 +337,43 @@ fn assignment_expires_exactly_at_until() {
             .allows(AppAction::DocRead, Some(&dept))
     );
     assert!(dir.rights(&Membership::admin(), i64::MAX).is_admin());
+}
+
+#[test]
+fn a_copied_role_does_not_change_when_the_template_changes() {
+    let mut template = Template::new("editor", ["doc.read", "doc.write"]);
+    let mut dir = Directory::<AppAction>::new();
+    dir.define_role_from("editor", &template);
+    let member = Membership {
+        assignments: vec![Assignment::org("editor")],
+        ..Membership::default()
+    };
+    let before = dir.rights(&member, 0);
+    assert!(before.allows(AppAction::DocWrite, None));
+
+    template.actions = vec!["org.billing".to_owned()];
+    template.name = "billing".to_owned();
+    assert_eq!(dir.rights(&member, 0), before);
+    assert!(!dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
+
+    // Copying again is the explicit way to take the new version.
+    dir.define_role_from("editor", &template);
+    assert!(dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
+    assert!(!dir.rights(&member, 0).allows(AppAction::DocWrite, None));
+}
+
+#[test]
+fn a_template_with_unknown_names_grants_nothing_for_them() {
+    let template = Template::new("odd", ["doc.read", "no.such.action"]);
+    let mut dir = Directory::<AppAction>::new();
+    dir.define_role_from("odd", &template);
+    let rights = dir.rights(
+        &Membership {
+            assignments: vec![Assignment::org("odd")],
+            ..Membership::default()
+        },
+        0,
+    );
+    assert!(rights.allows(AppAction::DocRead, None));
+    assert!(!rights.allows(AppAction::DocWrite, None));
 }
