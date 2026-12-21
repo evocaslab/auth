@@ -41,6 +41,10 @@ pub trait App {
 
     /// Try to sign in as the account using a current TOTP code generated from `secret`. Return
     /// `true` only when a full session is created.
+    ///
+    /// The checks sign in several times in a row. An app that accepts a code once (it should) must
+    /// move its fake clock at least one step ([`crate::totp::STEP_SECONDS`]) before each call, or a
+    /// good authenticator looks refused.
     fn sign_in(&mut self, secret: &Secret) -> bool;
 
     /// Current Unix timestamp in seconds as the app's TOTP verifier sees it. Defaults to the
