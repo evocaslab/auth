@@ -1,7 +1,7 @@
 //! Laws and behaviour of `auth::access` (feature `access`).
 
 use auth::access::{
-    Action, Assignment, Directory, Membership, Path, Place, Scope, laws, may_manage_user,
+    Action, Assignment, Directory, Membership, Path, Place, Scope, Template, laws, may_manage_user,
 };
 use auth::session_cap::{Cap, Class};
 
@@ -337,4 +337,23 @@ fn assignment_expires_exactly_at_until() {
             .allows(AppAction::DocRead, Some(&dept))
     );
     assert!(dir.rights(&Membership::admin(), i64::MAX).is_admin());
+}
+
+#[test]
+fn a_copied_role_does_not_change_when_the_template_changes() {
+    let mut template = Template::new("editor", ["doc.write"]);
+    let mut dir = Directory::<AppAction>::new();
+    dir.copy_template(&template, "tenant-editor");
+
+    template.actions.push("org.billing".to_owned());
+    template.actions.retain(|a| a != "doc.write");
+
+    let member = Membership {
+        admin: false,
+        assignments: vec![Assignment::org("tenant-editor")],
+        groups: Vec::new(),
+    };
+    let rights = dir.rights(&member, 0);
+    assert!(rights.allows(AppAction::DocWrite, None));
+    assert!(!rights.allows(AppAction::OrgBilling, None));
 }
