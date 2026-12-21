@@ -1,6 +1,10 @@
 # Flow: passkey ceremony (passwordless sign-in)
 
-Reviewed against the code on 2026-11-12.
+Reviewed against the code on 2026-12-20.
+
+An app reached at several hosts holds a `RelyingPartySet` and first takes `for_host(host)`: the flow below then runs on
+that relying party, and a key of another RP ID answers `PasswordlessError::OtherRelyingParty`
+([decision 0003](../../decisions/0003-passkeys-on-several-hosts.md)).
 
 Question: how does a passwordless passkey sign-in cross the app, the library and the browser? Code:
 `RelyingParty::start_passwordless` and `finish_passwordless` in `src/webauthn.rs` (feature `webauthn`), then

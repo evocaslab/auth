@@ -869,6 +869,24 @@ fn enrol_at(
     .unwrap()
 }
 
+/// The browser gets the RP ID without the trailing dot, and the default origin has none either: a page at
+/// `https://a.example.com` can register.
+#[test]
+fn a_trailing_dot_is_dropped_from_the_rp_id_and_the_default_origin() {
+    let rp = RelyingParty::new(&format!("{A_RP}.")).unwrap();
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let options = rp
+        .start_passkey_registration(&stores.credentials, &mut stores.ceremonies, &info(&user))
+        .unwrap();
+    let options: serde_json::Value = serde_json::from_str(&options).unwrap();
+    assert_eq!(options["rp"]["id"], A_RP);
+
+    let key = Key::new(1).at(A_RP);
+    let credential = enrol_at(&mut stores, &rp, A_ORIGIN, &user, &key);
+    assert_eq!(credential.rp_id, A_RP);
+}
+
 #[test]
 fn the_set_finds_a_party_by_exact_host_only() {
     let set = RelyingPartySet::new(
@@ -1072,9 +1090,10 @@ fn a_row_without_an_rp_id_still_counts_as_a_factor() {
             let here = legacy == Some(host);
             assert_eq!(
                 (counts.webauthn, counts.passkeys, counts.elsewhere),
-                (usize::from(here), usize::from(here), usize::from(!here)),
+                (usize::from(here), 0, usize::from(!here)),
                 "{legacy:?} {host}"
             );
+            assert_eq!(counts.without_rp_id, 1, "{legacy:?} {host}");
             let account = Account {
                 created_at: now() - Duration::days(30),
                 enrolled: Enrolled {
@@ -1122,8 +1141,8 @@ fn a_row_without_an_rp_id_is_no_spare_for_removal() {
         .iter()
         .map(|k| (k.rp_id, k.keys, k.passkeys))
         .collect();
-    assert_eq!(got, vec![(A_RP, 2, 2)]);
-    // There the blank row is a key of the legacy RP ID, so removing the last one is refused like any other.
+    assert_eq!(got, vec![(A_RP, 1, 1), ("", 1, 1)]);
+    // A lone blank row is still a factor: removing it is refused like removing any last key.
     let only = [rows[1].clone()];
     let only = legacy.keys_per_rp_id(&only);
     let key = KeyRemoval {
@@ -1156,6 +1175,69 @@ fn a_row_without_an_rp_id_is_no_spare_for_removal() {
             may_remove(required, &enrolled, Factor::WebAuthn, Some(&key)),
             rp_id.is_empty(),
             "{rp_id:?}"
+        );
+    }
+}
+
+/// One good key and one blank row, seen from the legacy RP ID: the blank row is not the spare that lets the
+/// good key or TOTP go, whichever way the app asks.
+#[test]
+fn a_blank_row_never_lets_a_usable_key_or_totp_be_removed() {
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let mut good = enrol_at(&mut stores, &rp(), ORIGIN, &user, &Key::new(1));
+    good.rp_id = A_RP.to_owned();
+    good.discoverable = true;
+    let mut blank = good.clone();
+    blank.rp_id = String::new();
+    let required = Policy::Required {
+        since: now(),
+        grace: Duration::ZERO,
+    };
+    let enrolled = |set: &RelyingPartySet, rows: &[Credential], totp| {
+        let counts = set.key_counts(set.for_host(A_RP).unwrap(), rows);
+        Enrolled {
+            totp,
+            passwordless: true,
+            webauthn: counts.webauthn,
+            passkeys: counts.passkeys,
+            webauthn_elsewhere: counts.elsewhere,
+            webauthn_without_rp_id: counts.without_rp_id,
+            ..Enrolled::default()
+        }
+    };
+
+    for legacy in [None, Some(A_RP)] {
+        let entries = vec![party(A_RP, A_ORIGIN), party(B_RP, B_ORIGIN)];
+        let set = RelyingPartySet::new(entries, legacy).unwrap();
+        let rows = [good.clone(), blank.clone()];
+        let per_rp = set.keys_per_rp_id(&rows);
+        let key = KeyRemoval {
+            rp_id: A_RP,
+            counts: &per_rp,
+        };
+        let both = enrolled(&set, &rows, false);
+        for factor in [Factor::WebAuthn, Factor::Passkey] {
+            // `None` is what an app with one relying party passes.
+            for removal in [Some(&key), None] {
+                assert!(
+                    !may_remove(required, &both, factor, removal),
+                    "{legacy:?} {factor:?} {removal:?}"
+                );
+            }
+        }
+        assert!(!both.may_enable_passwordless(), "{legacy:?}");
+        let only_blank = enrolled(&set, std::slice::from_ref(&blank), true);
+        assert!(only_blank.has_primary(), "{legacy:?}");
+        assert!(
+            !may_remove(required, &only_blank, Factor::Totp, None),
+            "{legacy:?}"
+        );
+        // A usable key next to the blank row still lets TOTP go.
+        let with_good = enrolled(&set, &rows, true);
+        assert!(
+            may_remove(required, &with_good, Factor::Totp, None),
+            "{legacy:?}"
         );
     }
 }

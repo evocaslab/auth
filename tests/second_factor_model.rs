@@ -165,6 +165,7 @@ fn may_remove_matrix_under_required() {
                         passwordless,
                         recovery_codes: 3,
                         webauthn_elsewhere,
+                        webauthn_without_rp_id: 0,
                     };
                     let last_passkey_guard = passwordless && passkeys <= 1;
                     let after_a_key =

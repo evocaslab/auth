@@ -98,6 +98,7 @@ fn removable(
         passkeys: per_rp[0].passkeys,
         webauthn_elsewhere: per_rp[1].keys,
         recovery_codes: 0,
+        webauthn_without_rp_id: 0,
     };
     let key = KeyRemoval {
         rp_id,
@@ -225,6 +226,25 @@ fn a_set_reports_duplicates_and_bad_entries() {
         kinds(&input(&outside, "https://b.example.net")),
         vec![ProblemKind::OriginOutsideRpId]
     );
+}
+
+/// An app with one relying party that skips the backfill refuses every key. `check` sees no rows, so the
+/// docs send such an app to `check_set` with its one entry, which reports them.
+#[test]
+fn a_one_entry_set_reports_rows_without_an_rp_id() {
+    let entries = [entry(A, &["https://a.example.com"])];
+    for blank in [None, Some("")] {
+        let rows = [(blank, 2)];
+        assert_eq!(
+            kinds(&SetInput {
+                stored_rows: &rows,
+                legacy_rp_id: Some(A),
+                ..input(&entries, "https://a.example.com")
+            }),
+            vec![ProblemKind::KeysWithoutRpId],
+            "{blank:?}"
+        );
+    }
 }
 
 /// Keys of an RP ID that left the set no longer count, so their accounts look password-only: a problem

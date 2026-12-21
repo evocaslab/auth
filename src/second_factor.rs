@@ -73,6 +73,10 @@ pub struct Enrolled {
     /// Security keys and passkeys of the *other* RP IDs still in the set: they cannot answer here, but the
     /// account has a second factor. `0` for an app with one relying party. Never count a retired RP ID.
     pub webauthn_elsewhere: usize,
+    /// How many of `webauthn` and `webauthn_elsewhere` together are rows without an RP ID
+    /// (`webauthn::KeyCounts::without_rp_id`). They count as a factor but cannot sign in, so [`may_remove`]
+    /// never takes one for the key that is left.
+    pub webauthn_without_rp_id: usize,
 }
 
 impl Enrolled {
@@ -267,12 +271,13 @@ pub fn may_remove(
     if !matches!(policy, Policy::Required { .. }) || !factor.is_primary() {
         return true;
     }
+    // Keys that are left and can sign in somewhere: rows without an RP ID cannot.
+    let usable = |keys: usize| keys.saturating_sub(enrolled.webauthn_without_rp_id);
     let remaining = match factor {
-        Factor::Totp => enrolled.webauthn + enrolled.webauthn_elsewhere,
+        Factor::Totp => usable(enrolled.webauthn + enrolled.webauthn_elsewhere),
         _ => {
             usize::from(enrolled.totp)
-                + enrolled.webauthn.saturating_sub(1)
-                + enrolled.webauthn_elsewhere
+                + usable(enrolled.webauthn.saturating_sub(1) + enrolled.webauthn_elsewhere)
         }
     };
     remaining > 0
@@ -311,7 +316,7 @@ fn may_remove_key(
         .counts
         .iter()
         .find(|c| normalized_domain(c.rp_id) == removed);
-    // A blank row with no `""` entry is counted under the legacy RP ID: guard it as a usable key.
+    // A blank row missing from `counts` is guarded like a usable key.
     if there.is_none() && !removed.is_empty() {
         return true;
     }

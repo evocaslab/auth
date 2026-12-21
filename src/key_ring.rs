@@ -303,6 +303,9 @@ pub fn read_file(path: &Path) -> io::Result<Zeroizing<String>> {
 ///
 /// # Errors
 /// The directory or the file cannot be written.
+///
+/// # Panics
+/// The OS random source is unavailable.
 pub fn create_file(path: &Path, text: &str) -> io::Result<bool> {
     let mut dirs = fs::DirBuilder::new();
     dirs.recursive(true);
@@ -318,7 +321,8 @@ pub fn create_file(path: &Path, text: &str) -> io::Result<bool> {
         dirs.create(dir)?;
     }
     let mut name = path.as_os_str().to_owned();
-    name.push(format!(".new-{}", std::process::id()));
+    // Random, so two calls for one path (threads or processes) never share a staged file.
+    name.push(format!(".new-{}", hex(&random_bytes::<8>())));
     let staged = PathBuf::from(name);
     let linked = options.open(&staged).and_then(|mut file| {
         file.write_all(text.as_bytes())?;

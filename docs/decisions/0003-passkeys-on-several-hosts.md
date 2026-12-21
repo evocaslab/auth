@@ -1,6 +1,6 @@
 ---
 id: 0003-passkeys-on-several-hosts
-status: proposed
+status: accepted
 date: 2026-12-08
 reopen_when: several apps start to share one account and credential store, one app needs one passkey on unrelated domains, or browsers change the RP ID or related origin rules
 ---
@@ -8,6 +8,9 @@ reopen_when: several apps start to share one account and credential store, one a
 # 0003: Passkeys on more than one host: a set of relying parties, the RP ID stored per credential
 
 ## Context
+
+Accepted on 2026-12-11: the maintainer chose the scope "per app" (a list of hosts, each with its own RP ID, the RP ID
+stored with each key; no parent shared by separate apps).
 
 An app may be reached at several hosts (`app-a.example.com`, a private-network name, `localhost` in development). A
 browser allows an RP ID only if it equals the page's domain or is a registrable domain suffix of it, so never a public
@@ -115,10 +118,19 @@ Run once, as a schema migration, not at each startup:
 3. A remaining `NULL` reads as `""`, which matches no relying party. Old instances write such rows during a rolling
    deploy or after a rollback; fill them again. Until then such a row still counts as a factor (of `legacy_rp_id` in
    the counts when set, else elsewhere), so its account never looks password-only, and it is never the spare factor
-   that lets `may_remove` drop a usable key.
+   that lets `may_remove` drop a usable key or TOTP: `KeyCounts::without_rp_id` goes into
+   `Enrolled::webauthn_without_rp_id`, `keys_per_rp_id` lists such rows under `""`, and they are not counted as
+   passkeys.
 4. Once the rollback window is over, make the column `NOT NULL`.
 
-`readiness::check_set` reports the rows per `rp_id`, `NULL` and unknown ones included. Changing an RP ID cannot convert
+A rollback is safe only while every row's `rp_id` is `NULL` or the RP ID the previous release used. That release
+serves that one RP ID and ignores the column: a user whose keys are all under a new RP ID cannot use any of them,
+and its removal guard counts such keys, so it can let a user drop the one that works. So deploy with the old entry
+only and add new entries once you will not roll back; once a key exists under a new RP ID, fix forward.
+
+`readiness::check_set` reports the rows per `rp_id`, `NULL` and unknown ones included. `readiness::check` sees no
+rows and says ready while blank ones are refused, so an app that stores credentials calls `check_set`, with one
+entry if it has one relying party. Changing an RP ID cannot convert
 a credential: it stays bound to the old one. Keep the old entry while the old keys are needed, let a signed-in user
 register under the new one, then retire the old, after looking at its count. A host under the old RP ID may serve either
 entry, but the set picks one per host, so plan such a move on its own.
