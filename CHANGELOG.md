@@ -10,6 +10,10 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
+  driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
+  `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
+  `begin` supersedes the first.
 - `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
   `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
   (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
