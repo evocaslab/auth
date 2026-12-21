@@ -64,6 +64,7 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol, UseOtherAddress}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`; `Client` (`from_ip`, `from_trusted_header`) names the requester, `Typed::known_device` passes the account-wide failure ceiling. In memory, one server process |
 | `session` | when a signed-in session ends: `Policy::new(idle_timeout, lifetime)` (no default), `check(&Times { created_at, last_seen }, now)` -> `Status::{Live { expires_at }, Expired(Expiry::{Idle, Lifetime})}`, `cutoffs(now)` -> bounds to delete expired rows. Stores nothing |
 | `session_cap` | a session that holds less than its user: `Cap::{full, read_only, of}` over `Class::{Read, SensitiveRead, Write, Manage}`, `narrow` (never widens), `permits(granted, class)` and `limit(rights, class_of)` (rights ∩ cap, administrators included), `to_column` / `from_column` (`v1:class:read`; full is `NULL`; unknown text refused). Stores nothing |
+| `access` | feature `access`: pure access evaluator generic over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`), delegation checks (`may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`), and `access::laws` test kit |
 | `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
 | `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |
@@ -90,6 +91,8 @@ for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie help
 implement `testkit::App`, then `testkit::run(fresh_app, &Limits::default()).assert_passed()`. It probes equal answers
 and timing, password and code guessing, third-party lock-out, wrong codes and made-up pending sign-ins, pending sign-in
 survival and single use, enrolment while pending. A pass is not proof: it cannot see what the app stores.
+`access` (no dependencies) adds the `access` module: a pure role, group, and subtree-scope evaluator generic over the
+app's `Action` catalogue, with delegation checks and the `access::laws` test kit.
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
 

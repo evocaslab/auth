@@ -1,0 +1,176 @@
+//! Laws and behaviour of `auth::access` (feature `access`).
+
+use auth::access::{Action, Assignment, Directory, Membership, Place, laws, may_manage_user};
+use auth::session_cap::{Cap, Class};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AppAction {
+    DocRead,
+    DocExport,
+    DocWrite,
+    TeamManage,
+    OrgBilling,
+    OrgAudit,
+}
+
+impl Action for AppAction {
+    const ALL: &'static [Self] = &[
+        Self::DocRead,
+        Self::DocExport,
+        Self::DocWrite,
+        Self::TeamManage,
+        Self::OrgBilling,
+        Self::OrgAudit,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::DocRead => "doc.read",
+            Self::DocExport => "doc.export",
+            Self::DocWrite => "doc.write",
+            Self::TeamManage => "team.manage",
+            Self::OrgBilling => "org.billing",
+            Self::OrgAudit => "org.audit",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "doc.read" => Some(Self::DocRead),
+            "doc.export" => Some(Self::DocExport),
+            "doc.write" => Some(Self::DocWrite),
+            "team.manage" => Some(Self::TeamManage),
+            "org.billing" => Some(Self::OrgBilling),
+            "org.audit" => Some(Self::OrgAudit),
+            _ => None,
+        }
+    }
+
+    fn has_place(self) -> bool {
+        matches!(
+            self,
+            Self::DocRead | Self::DocExport | Self::DocWrite | Self::TeamManage
+        )
+    }
+
+    fn class(self) -> Class {
+        match self {
+            Self::DocRead => Class::Read,
+            Self::DocExport | Self::OrgAudit => Class::SensitiveRead,
+            Self::DocWrite => Class::Write,
+            Self::TeamManage | Self::OrgBilling => Class::Manage,
+        }
+    }
+}
+
+// --- The six laws, one named test each --------------------------------------------------------
+
+#[test]
+fn default_deny() {
+    laws::default_deny::<AppAction>();
+}
+
+#[test]
+fn unknown_name_grants_nothing() {
+    laws::unknown_name_grants_nothing::<AppAction>();
+}
+
+#[test]
+fn union_does_not_depend_on_order() {
+    laws::union_does_not_depend_on_order::<AppAction>();
+}
+
+#[test]
+fn more_roles_never_remove_a_right() {
+    laws::more_roles_never_remove_a_right::<AppAction>();
+}
+
+#[test]
+fn scope_inherits_down_never_up_or_sideways() {
+    laws::scope_inherits_down_never_up_or_sideways::<AppAction>();
+}
+
+#[test]
+fn delegation_never_exceeds_the_caller() {
+    laws::delegation_never_exceeds_the_caller::<AppAction>();
+}
+
+#[test]
+fn run_all_laws_passes() {
+    laws::run_all::<AppAction>();
+}
+
+// --- Additional behaviour ----------------------------------------------------------------------
+
+#[test]
+fn admin_holds_everything_but_is_still_limited_by_session_cap() {
+    let dept = Place::new("dept");
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(dept.clone(), None);
+
+    let rights = dir.rights(&Membership::admin());
+    assert!(rights.is_admin());
+    for action in AppAction::ALL {
+        assert!(rights.allows(*action, None));
+        assert!(rights.allows(*action, Some(&dept)));
+    }
+
+    let read_only = Cap::read_only();
+    assert!(rights.permits(read_only, AppAction::DocRead, Some(&dept)));
+    assert!(!rights.permits(read_only, AppAction::DocExport, Some(&dept)));
+    assert!(!rights.permits(read_only, AppAction::DocWrite, Some(&dept)));
+    assert!(!rights.permits(read_only, AppAction::OrgBilling, None));
+}
+
+#[test]
+fn cycle_in_place_tree_terminates_and_denies() {
+    let a = Place::new("a");
+    let b = Place::new("b");
+    let c = Place::new("c");
+
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(a.clone(), Some(b.clone()));
+    dir.add_place(b.clone(), Some(a.clone()));
+    dir.add_place(c.clone(), None);
+    dir.define_role("reader", ["doc.read"]);
+
+    let rights = dir.rights(&Membership {
+        admin: false,
+        assignments: vec![Assignment::at("reader", c.clone())],
+        groups: Vec::new(),
+    });
+
+    assert!(rights.allows(AppAction::DocRead, Some(&c)));
+    assert!(!rights.allows(AppAction::DocRead, Some(&a)));
+    assert!(!rights.allows(AppAction::DocRead, Some(&b)));
+}
+
+#[test]
+fn delegation_checks_org_and_group_and_unknown_names() {
+    let root = Place::new("root");
+    let dept = Place::new("dept");
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(root.clone(), None);
+    dir.add_place(dept.clone(), Some(root.clone()));
+    dir.define_role("dept-editor", ["doc.read", "doc.write"]);
+    dir.define_role("org-biller", ["org.billing"]);
+    dir.define_group("g-dept", [Assignment::at("dept-editor", dept.clone())]);
+    dir.define_group("g-org", [Assignment::org("org-biller")]);
+
+    let dept_manager = dir.rights(&Membership {
+        admin: false,
+        assignments: vec![Assignment::at("dept-editor", dept.clone())],
+        groups: Vec::new(),
+    });
+    assert!(dir.may_change_group(&dept_manager, "g-dept"));
+    assert!(!dir.may_change_group(&dept_manager, "g-org"));
+    assert!(!dir.may_change_group(&dept_manager, "missing-group"));
+    assert!(!dir.may_grant_role(&dept_manager, "missing-role"));
+    assert!(!dir.may_grant_assignment(&dept_manager, &Assignment::org("missing-role")));
+
+    let admin = dir.rights(&Membership::admin());
+    assert!(dir.may_grant_role(&admin, "org-biller"));
+    assert!(dir.may_change_group(&admin, "g-org"));
+    assert!(may_manage_user(&admin, "alice", &dept_manager, "bob"));
+    assert!(!may_manage_user(&admin, "alice", &admin, "alice"));
+}
