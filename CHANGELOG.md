@@ -10,14 +10,18 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
+  `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
+  (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
+  `access::laws::run_all` (boundary at exactly `until`; rights only shrink as `now` grows).
 - Feature `access` (no dependencies): generic pure access evaluator (`access`: `Action` trait with `name`, `parse`,
   `has_place`, `class`; `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, and delegation checks
   `may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`) and `access::laws` test kit
   (default deny, unknown names grant nothing, order-free union, more roles never remove a right, subtree scope
   inheritance, delegation never exceeds the caller).
 - `access::Path`, `Rights::explain(action, place)` (every role, group and scope, or admin, by which a right is held;
-  non-empty exactly when `allows`), `Rights::allows_anywhere`, `Directory::holders(action, members)` (the users who
-  hold an action somewhere, administrators included) and the law `explain_is_non_empty_exactly_when_allowed`.
+  non-empty exactly when `allows`), `Rights::allows_anywhere`, `Directory::holders(action, members, now)` (the users
+  who hold an action somewhere at `now`, administrators included) and the law `explain_is_non_empty_exactly_when_allowed`.
 - `webauthn::RelyingPartySet` and `KeyCounts`: passkeys for one app reached at several hosts, one relying
   party per RP ID, picked by the request's host (`Error::UnknownHost`, `Error::NoCredentialForHost`,
   `PasswordlessError::OtherRelyingParty`). `RelyingParty::rp_id()`. `readiness::check_set` checks a set and

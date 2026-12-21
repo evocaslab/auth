@@ -1,5 +1,7 @@
 # This library's path from commit to release tag as an Atlas model (HQ practices/dev-flow.md, kind: library).
 # Hand-written; the generator that reads hooks, workflows and recipes is B-261206-dev-flow-atlas-diagram-dast-changelog.
+# Checked again on 2026-12-21 (scan.yml is skipped until OMMASCAN_CI is set, then fails if the scanner is missing;
+# no tier or step changed).
 format: atlas/0
 workspace: dev-flow
 title: "auth dev flow: tiers, nightly run and release gate"

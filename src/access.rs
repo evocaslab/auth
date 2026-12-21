@@ -67,7 +67,7 @@
 //!     assignments: vec![Assignment::at("editor", dept.clone())],
 //!     groups: Vec::new(),
 //! };
-//! let rights = dir.rights(&membership);
+//! let rights = dir.rights(&membership, 0);
 //! assert!(rights.allows(AppAction::DocWrite, Some(&dept)));
 //! assert!(!rights.permits(Cap::read_only(), AppAction::DocWrite, Some(&dept)));
 //! ```
@@ -133,6 +133,9 @@ pub struct Assignment {
     pub role: String,
     /// Where the role's actions apply.
     pub scope: Scope,
+    /// The first instant (Unix seconds) at which the assignment no longer grants anything, or
+    /// `None` for no expiry. The grant covers `[start, until)`: at `now == until` it is gone.
+    pub until: Option<i64>,
 }
 
 impl Assignment {
@@ -142,6 +145,7 @@ impl Assignment {
         Self {
             role: role.into(),
             scope: Scope::Org,
+            until: None,
         }
     }
 
@@ -151,7 +155,21 @@ impl Assignment {
         Self {
             role: role.into(),
             scope: Scope::Place(place),
+            until: None,
         }
+    }
+
+    /// Make the grant temporary: it stops granting at `until` (Unix seconds, exclusive).
+    #[must_use]
+    pub fn until(mut self, until: i64) -> Self {
+        self.until = Some(until);
+        self
+    }
+
+    /// Whether the assignment still grants at `now` (Unix seconds).
+    #[must_use]
+    pub fn is_active(&self, now: i64) -> bool {
+        self.until.is_none_or(|until| now < until)
     }
 }
 
@@ -254,9 +272,10 @@ impl<A: Action> Directory<A> {
             .insert(group.into(), assignments.into_iter().collect());
     }
 
-    /// Evaluate a user's [`Membership`] into [`Rights`].
+    /// Evaluate a user's [`Membership`] into [`Rights`] as of `now` (Unix seconds). An
+    /// [`Assignment`] whose `until` is at or before `now` grants nothing; the crate reads no clock.
     #[must_use]
-    pub fn rights(&self, membership: &Membership) -> Rights<A> {
+    pub fn rights(&self, membership: &Membership, now: i64) -> Rights<A> {
         if membership.admin {
             return Rights {
                 admin: true,
@@ -284,7 +303,10 @@ impl<A: Action> Directory<A> {
                 .map(move |assignment| (Some(group), assignment))
         });
 
-        for (group, assignment) in direct.chain(through_groups) {
+        for (group, assignment) in direct
+            .chain(through_groups)
+            .filter(|(_, assignment)| assignment.is_active(now))
+        {
             let Some(actions) = self.roles.get(&assignment.role) else {
                 continue;
             };
@@ -337,15 +359,16 @@ impl<A: Action> Directory<A> {
 
     /// The users in `members` who may perform `action` at some place or organisation-wide,
     /// administrators included, in the order given. The directory holds no users: the app passes
-    /// each user's identifier with the [`Membership`] it loaded.
+    /// each user's identifier with the [`Membership`] it loaded; `now` is Unix seconds, as in
+    /// [`Directory::rights`].
     #[must_use]
-    pub fn holders<'a, U, I>(&self, action: A, members: I) -> Vec<U>
+    pub fn holders<'a, U, I>(&self, action: A, members: I, now: i64) -> Vec<U>
     where
         I: IntoIterator<Item = (U, &'a Membership)>,
     {
         members
             .into_iter()
-            .filter(|(_, membership)| self.rights(membership).allows_anywhere(action))
+            .filter(|(_, membership)| self.rights(membership, now).allows_anywhere(action))
             .map(|(user, _)| user)
             .collect()
     }
@@ -557,6 +580,7 @@ pub mod laws {
         union_does_not_depend_on_order::<A>();
         more_roles_never_remove_a_right::<A>();
         scope_inherits_down_never_up_or_sideways::<A>();
+        expiry_never_adds_a_right_as_time_moves::<A>();
         delegation_never_exceeds_the_caller::<A>();
         explain_is_non_empty_exactly_when_allowed::<A>();
     }
@@ -590,7 +614,7 @@ pub mod laws {
             },
         ];
         for membership in &memberships {
-            let rights = dir.rights(membership);
+            let rights = dir.rights(membership, 0);
             for action in A::ALL {
                 for place in [
                     None,
@@ -620,7 +644,7 @@ pub mod laws {
         dir.define_role("all", A::ALL.iter().map(|a| a.name()));
         dir.define_group("g-all", [Assignment::org("all")]);
 
-        let rights = dir.rights(&Membership::empty());
+        let rights = dir.rights(&Membership::empty(), 0);
         assert!(!rights.is_admin(), "empty membership must not be admin");
         for action in A::ALL {
             for place in [
@@ -682,7 +706,7 @@ pub mod laws {
             ],
             groups: vec!["g-unknown".to_owned(), "no-such-group".to_owned()],
         };
-        let rights = dir.rights(&membership);
+        let rights = dir.rights(&membership, 0);
         for action in A::ALL {
             for place in [
                 None,
@@ -744,8 +768,8 @@ pub mod laws {
             groups: vec!["g2".to_owned(), "g1".to_owned()],
         };
 
-        let rights_fwd = dir_fwd.rights(&m_fwd);
-        let rights_rev = dir_rev.rights(&m_rev);
+        let rights_fwd = dir_fwd.rights(&m_fwd, 0);
+        let rights_rev = dir_rev.rights(&m_rev, 0);
 
         for action in A::ALL {
             for place in [
@@ -793,8 +817,8 @@ pub mod laws {
             groups: vec!["g2".to_owned()],
         };
 
-        let r_base = dir.rights(&base);
-        let r_expanded = dir.rights(&expanded);
+        let r_base = dir.rights(&base, 0);
+        let r_expanded = dir.rights(&expanded, 0);
 
         for action in A::ALL {
             for place in [
@@ -815,6 +839,83 @@ pub mod laws {
         }
     }
 
+    /// Law: an assignment with `until` grants through `until - 1` and nothing from `until` on,
+    /// and moving `now` forward never adds a right (rights only shrink as time passes).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a right is held at `until`, is missing before it, or appears as `now` grows.
+    pub fn expiry_never_adds_a_right_as_time_moves<A: Action>() {
+        const UNTIL: i64 = 1_000;
+        let (mut dir, root, dept_a, team_a, dept_b) = fixture_tree::<A>();
+        dir.define_role("all", A::ALL.iter().map(|a| a.name()));
+        dir.define_group(
+            "g-temp",
+            [Assignment::at("all", dept_b.clone()).until(UNTIL)],
+        );
+
+        let membership = Membership {
+            admin: false,
+            assignments: vec![
+                Assignment::at("all", dept_a.clone()).until(UNTIL),
+                Assignment::org("all").until(UNTIL / 2),
+            ],
+            groups: vec!["g-temp".to_owned()],
+        };
+        let places = [
+            None,
+            Some(&root),
+            Some(&dept_a),
+            Some(&team_a),
+            Some(&dept_b),
+        ];
+
+        let held_just_before = dir.rights(&membership, UNTIL - 1);
+        let held_at_until = dir.rights(&membership, UNTIL);
+        for action in A::ALL {
+            for place in places {
+                assert!(
+                    !held_at_until.allows(*action, place),
+                    "{:?} still held at `until` at {place:?}",
+                    action.name()
+                );
+            }
+        }
+        assert!(
+            A::ALL
+                .iter()
+                .any(|action| places.iter().any(|p| held_just_before.allows(*action, *p))),
+            "an assignment with `until` granted nothing before `until`"
+        );
+
+        let times = [
+            i64::MIN,
+            0,
+            UNTIL / 2 - 1,
+            UNTIL / 2,
+            UNTIL - 1,
+            UNTIL,
+            i64::MAX,
+        ];
+        for pair in times.windows(2) {
+            let earlier = dir.rights(&membership, pair[0]);
+            let later = dir.rights(&membership, pair[1]);
+            for action in A::ALL {
+                for place in places {
+                    if later.allows(*action, place) {
+                        assert!(
+                            earlier.allows(*action, place),
+                            "{:?} appeared at {place:?} as now moved from {} to {}",
+                            action.name(),
+                            pair[0],
+                            pair[1]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Law: a place-scoped assignment inherits down the place tree and never up or sideways, and
     /// never grants actions where [`Action::has_place`] is `false`.
     ///
@@ -830,7 +931,7 @@ pub mod laws {
             assignments: vec![Assignment::at("all", dept_a.clone())],
             groups: Vec::new(),
         };
-        let rights = dir.rights(&membership);
+        let rights = dir.rights(&membership, 0);
 
         for action in A::ALL {
             if action.has_place() {
@@ -899,7 +1000,7 @@ pub mod laws {
             assignments: vec![Assignment::at("placed", dept_a.clone())],
             groups: Vec::new(),
         };
-        let caller = dir.rights(&caller_m);
+        let caller = dir.rights(&caller_m, 0);
 
         // Cannot grant into parent, sibling, or org scope.
         if !placed.is_empty() {
@@ -920,11 +1021,14 @@ pub mod laws {
         if placed.len() >= 2 {
             dir.define_role("first-only", [placed[0]]);
             dir.define_role("second-only", [placed[1]]);
-            let narrow_caller = dir.rights(&Membership {
-                admin: false,
-                assignments: vec![Assignment::at("first-only", dept_a.clone())],
-                groups: Vec::new(),
-            });
+            let narrow_caller = dir.rights(
+                &Membership {
+                    admin: false,
+                    assignments: vec![Assignment::at("first-only", dept_a.clone())],
+                    groups: Vec::new(),
+                },
+                0,
+            );
             assert!(!dir.may_grant_assignment(
                 &narrow_caller,
                 &Assignment::at("second-only", dept_a.clone())
@@ -934,23 +1038,29 @@ pub mod laws {
         // Never manage oneself; never manage a user with wider rights or an admin.
         assert!(!may_manage_user(&caller, "alice", &caller, "alice"));
 
-        let wider_target = dir.rights(&Membership {
-            admin: false,
-            assignments: vec![Assignment::org("all")],
-            groups: Vec::new(),
-        });
+        let wider_target = dir.rights(
+            &Membership {
+                admin: false,
+                assignments: vec![Assignment::org("all")],
+                groups: Vec::new(),
+            },
+            0,
+        );
         if !A::ALL.is_empty() {
             assert!(!may_manage_user(&caller, "alice", &wider_target, "bob"));
         }
-        let admin_target = dir.rights(&Membership::admin());
+        let admin_target = dir.rights(&Membership::admin(), 0);
         assert!(!may_manage_user(&caller, "alice", &admin_target, "carol"));
 
         // Can manage a user whose rights are a subset inside caller's scope.
-        let sub_target = dir.rights(&Membership {
-            admin: false,
-            assignments: vec![Assignment::at("placed", team_a)],
-            groups: Vec::new(),
-        });
+        let sub_target = dir.rights(
+            &Membership {
+                admin: false,
+                assignments: vec![Assignment::at("placed", team_a)],
+                groups: Vec::new(),
+            },
+            0,
+        );
         assert!(may_manage_user(&caller, "alice", &sub_target, "dave"));
     }
 }
