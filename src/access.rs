@@ -185,6 +185,22 @@ impl Membership {
     }
 }
 
+/// One way a right is held, as returned by [`Rights::explain`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Path {
+    /// The user is an organisation administrator.
+    Admin,
+    /// A role granted at a scope, directly or through a group.
+    Role {
+        /// The role identifier.
+        role: String,
+        /// Where the role was granted.
+        scope: Scope,
+        /// The group the assignment came through, or `None` for a direct assignment.
+        group: Option<String>,
+    },
+}
+
 /// A tenant's place tree, roles, and groups, generic over the app's [`Action`] catalogue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Directory<A: Action> {
@@ -247,22 +263,49 @@ impl<A: Action> Directory<A> {
                 org_actions: BTreeSet::new(),
                 place_actions: BTreeMap::new(),
                 places: self.places.clone(),
+                grants: Vec::new(),
             };
         }
 
         let mut org_actions = BTreeSet::new();
         let mut place_actions: BTreeMap<Place, BTreeSet<A>> = BTreeMap::new();
 
-        let group_assignments = membership
-            .groups
-            .iter()
-            .filter_map(|group| self.groups.get(group))
-            .flatten();
+        let mut grants = Vec::new();
 
-        for assignment in membership.assignments.iter().chain(group_assignments) {
+        let direct = membership
+            .assignments
+            .iter()
+            .map(|assignment| (None, assignment));
+        let through_groups = membership.groups.iter().flat_map(|group| {
+            self.groups
+                .get(group)
+                .into_iter()
+                .flatten()
+                .map(move |assignment| (Some(group), assignment))
+        });
+
+        for (group, assignment) in direct.chain(through_groups) {
             let Some(actions) = self.roles.get(&assignment.role) else {
                 continue;
             };
+            let granted: BTreeSet<A> = match &assignment.scope {
+                Scope::Org => actions.clone(),
+                Scope::Place(_) => actions
+                    .iter()
+                    .copied()
+                    .filter(|action| action.has_place())
+                    .collect(),
+            };
+            if !granted.is_empty() {
+                grants.push((
+                    Path::Role {
+                        role: assignment.role.clone(),
+                        scope: assignment.scope.clone(),
+                        group: group.cloned(),
+                    },
+                    granted,
+                ));
+            }
             match &assignment.scope {
                 Scope::Org => {
                     org_actions.extend(actions.iter().copied());
@@ -288,7 +331,23 @@ impl<A: Action> Directory<A> {
             org_actions,
             place_actions,
             places: self.places.clone(),
+            grants,
         }
+    }
+
+    /// The users in `members` who may perform `action` at some place or organisation-wide,
+    /// administrators included, in the order given. The directory holds no users: the app passes
+    /// each user's identifier with the [`Membership`] it loaded.
+    #[must_use]
+    pub fn holders<'a, U, I>(&self, action: A, members: I) -> Vec<U>
+    where
+        I: IntoIterator<Item = (U, &'a Membership)>,
+    {
+        members
+            .into_iter()
+            .filter(|(_, membership)| self.rights(membership).allows_anywhere(action))
+            .map(|(user, _)| user)
+            .collect()
     }
 
     /// Whether `caller` holds every action in `role` across the whole organisation and may grant
@@ -342,6 +401,7 @@ pub struct Rights<A: Action> {
     org_actions: BTreeSet<A>,
     place_actions: BTreeMap<Place, BTreeSet<A>>,
     places: BTreeMap<Place, Option<Place>>,
+    grants: Vec<(Path, BTreeSet<A>)>,
 }
 
 impl<A: Action> Rights<A> {
@@ -364,21 +424,70 @@ impl<A: Action> Rights<A> {
             return false;
         };
 
+        self.chain(target).iter().any(|cur| {
+            self.place_actions
+                .get(*cur)
+                .is_some_and(|actions| actions.contains(&action))
+        })
+    }
+
+    /// `target` and its ancestors, nearest first; stops at a missing parent or after a cycle.
+    fn chain<'a>(&'a self, target: &'a Place) -> Vec<&'a Place> {
+        let mut chain = vec![target];
         let mut cur = target;
         for _ in 0..=self.places.len() {
-            if self
-                .place_actions
-                .get(cur)
-                .is_some_and(|actions| actions.contains(&action))
-            {
-                return true;
-            }
             match self.places.get(cur) {
-                Some(Some(parent)) => cur = parent,
-                _ => return false,
+                Some(Some(parent)) => {
+                    cur = parent;
+                    chain.push(cur);
+                }
+                _ => break,
             }
         }
-        false
+        chain
+    }
+
+    /// Whether the user may perform `action` organisation-wide or at some place.
+    #[must_use]
+    pub fn allows_anywhere(&self, action: A) -> bool {
+        self.admin
+            || self.org_actions.contains(&action)
+            || (action.has_place()
+                && self
+                    .place_actions
+                    .values()
+                    .any(|actions| actions.contains(&action)))
+    }
+
+    /// Every [`Path`] by which the user may perform `action` at `place` (`None` for an
+    /// organisation-wide check), sorted. Empty exactly when [`Rights::allows`] is `false`.
+    #[must_use]
+    pub fn explain(&self, action: A, place: Option<&Place>) -> Vec<Path> {
+        if self.admin {
+            return vec![Path::Admin];
+        }
+        let chain = place.map(|target| self.chain(target));
+        let mut paths: Vec<Path> = self
+            .grants
+            .iter()
+            .filter(|(path, actions)| {
+                actions.contains(&action)
+                    && match path {
+                        Path::Role {
+                            scope: Scope::Place(at),
+                            ..
+                        } => chain.as_ref().is_some_and(|c| c.contains(&at)),
+                        Path::Role {
+                            scope: Scope::Org, ..
+                        }
+                        | Path::Admin => true,
+                    }
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     /// Whether the user may perform `action` at `place` under a session [`Cap`]. Administrators
@@ -449,6 +558,56 @@ pub mod laws {
         more_roles_never_remove_a_right::<A>();
         scope_inherits_down_never_up_or_sideways::<A>();
         delegation_never_exceeds_the_caller::<A>();
+        explain_is_non_empty_exactly_when_allowed::<A>();
+    }
+
+    /// Law: [`super::Rights::explain`] is non-empty exactly when [`super::Rights::allows`] is
+    /// `true`, for an administrator, direct, group, org and place grants alike.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `explain` and `allows` disagree for any action and place.
+    pub fn explain_is_non_empty_exactly_when_allowed<A: Action>() {
+        let (mut dir, root, dept_a, team_a, dept_b) = fixture_tree::<A>();
+        let mid = A::ALL.len() / 2;
+        let (first, second) = A::ALL.split_at(mid);
+        dir.define_role("r1", first.iter().map(|a| a.name()));
+        dir.define_role("r2", second.iter().map(|a| a.name()));
+        dir.define_group("g1", [Assignment::at("r2", dept_b.clone())]);
+
+        let memberships = [
+            Membership::empty(),
+            Membership::admin(),
+            Membership {
+                admin: false,
+                assignments: vec![Assignment::at("r1", dept_a.clone())],
+                groups: vec!["g1".to_owned()],
+            },
+            Membership {
+                admin: false,
+                assignments: vec![Assignment::org("r2"), Assignment::at("r1", root.clone())],
+                groups: Vec::new(),
+            },
+        ];
+        for membership in &memberships {
+            let rights = dir.rights(membership);
+            for action in A::ALL {
+                for place in [
+                    None,
+                    Some(&root),
+                    Some(&dept_a),
+                    Some(&team_a),
+                    Some(&dept_b),
+                ] {
+                    assert_eq!(
+                        !rights.explain(*action, place).is_empty(),
+                        rights.allows(*action, place),
+                        "explain and allows disagree for {:?} at {place:?}",
+                        action.name()
+                    );
+                }
+            }
+        }
     }
 
     /// Law: an empty membership grants no action anywhere.
