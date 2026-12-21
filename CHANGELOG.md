@@ -10,6 +10,8 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `access`: role templates. `Template { name, actions }` and `Directory::define_role_from(role, &template)` copy a
+  template's action names into a tenant's role; the copy does not follow later changes of the template.
 - `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
   `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
   (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
