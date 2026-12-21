@@ -1,6 +1,8 @@
 //! Laws and behaviour of `auth::access` (feature `access`).
 
-use auth::access::{Action, Assignment, Directory, Membership, Place, laws, may_manage_user};
+use auth::access::{
+    Action, Assignment, Directory, Membership, Path, Place, Scope, laws, may_manage_user,
+};
 use auth::session_cap::{Cap, Class};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +98,11 @@ fn delegation_never_exceeds_the_caller() {
 }
 
 #[test]
+fn explain_is_non_empty_exactly_when_allowed() {
+    laws::explain_is_non_empty_exactly_when_allowed::<AppAction>();
+}
+
+#[test]
 fn run_all_laws_passes() {
     laws::run_all::<AppAction>();
 }
@@ -108,7 +115,7 @@ fn admin_holds_everything_but_is_still_limited_by_session_cap() {
     let mut dir = Directory::<AppAction>::new();
     dir.add_place(dept.clone(), None);
 
-    let rights = dir.rights(&Membership::admin());
+    let rights = dir.rights(&Membership::admin(), 0);
     assert!(rights.is_admin());
     for action in AppAction::ALL {
         assert!(rights.allows(*action, None));
@@ -123,6 +130,102 @@ fn admin_holds_everything_but_is_still_limited_by_session_cap() {
 }
 
 #[test]
+fn explain_names_the_role_group_and_scope() {
+    let root = Place::new("root");
+    let dept = Place::new("dept");
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(root.clone(), None);
+    dir.add_place(dept.clone(), Some(root.clone()));
+    dir.define_role("editor", ["doc.read", "doc.write"]);
+    dir.define_group("g-editors", [Assignment::at("editor", root.clone())]);
+
+    let rights = dir.rights(
+        &Membership {
+            admin: false,
+            assignments: vec![Assignment::at("editor", dept.clone())],
+            groups: vec!["g-editors".to_owned()],
+        },
+        0,
+    );
+    assert_eq!(
+        rights.explain(AppAction::DocWrite, Some(&dept)),
+        // Sorted: "dept" before "root".
+        vec![
+            Path::Role {
+                role: "editor".to_owned(),
+                scope: Scope::Place(dept.clone()),
+                group: None,
+            },
+            Path::Role {
+                role: "editor".to_owned(),
+                scope: Scope::Place(root.clone()),
+                group: Some("g-editors".to_owned()),
+            },
+        ]
+    );
+    assert_eq!(
+        rights.explain(AppAction::OrgBilling, None),
+        Vec::<Path>::new()
+    );
+
+    let admin = dir.rights(&Membership::admin(), 0);
+    assert_eq!(
+        admin.explain(AppAction::OrgBilling, None),
+        vec![Path::Admin]
+    );
+}
+
+#[test]
+fn holders_lists_exactly_the_users_allowed_somewhere_administrators_included() {
+    let root = Place::new("root");
+    let dept = Place::new("dept");
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(root.clone(), None);
+    dir.add_place(dept.clone(), Some(root));
+    dir.define_role("editor", ["doc.write"]);
+    dir.define_role("biller", ["org.billing"]);
+    dir.define_group("g-editors", [Assignment::at("editor", dept.clone())]);
+
+    let admin = Membership::admin();
+    let direct = Membership {
+        admin: false,
+        assignments: vec![Assignment::at("editor", dept)],
+        groups: Vec::new(),
+    };
+    let via_group = Membership {
+        admin: false,
+        assignments: Vec::new(),
+        groups: vec!["g-editors".to_owned()],
+    };
+    let biller = Membership {
+        admin: false,
+        assignments: vec![Assignment::org("biller")],
+        groups: Vec::new(),
+    };
+    let nobody = Membership::empty();
+    let members = [
+        ("admin", &admin),
+        ("direct", &direct),
+        ("group", &via_group),
+        ("biller", &biller),
+        ("nobody", &nobody),
+    ];
+
+    assert_eq!(
+        dir.holders(AppAction::DocWrite, members, 0),
+        vec!["admin", "direct", "group"]
+    );
+    assert_eq!(
+        dir.holders(AppAction::OrgBilling, members, 0),
+        vec!["admin", "biller"]
+    );
+    assert_eq!(
+        dir.holders(AppAction::OrgAudit, [("nobody", &nobody)], 0),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
 fn cycle_in_place_tree_terminates_and_denies() {
     let a = Place::new("a");
     let b = Place::new("b");
@@ -134,11 +237,14 @@ fn cycle_in_place_tree_terminates_and_denies() {
     dir.add_place(c.clone(), None);
     dir.define_role("reader", ["doc.read"]);
 
-    let rights = dir.rights(&Membership {
-        admin: false,
-        assignments: vec![Assignment::at("reader", c.clone())],
-        groups: Vec::new(),
-    });
+    let rights = dir.rights(
+        &Membership {
+            admin: false,
+            assignments: vec![Assignment::at("reader", c.clone())],
+            groups: Vec::new(),
+        },
+        0,
+    );
 
     assert!(rights.allows(AppAction::DocRead, Some(&c)));
     assert!(!rights.allows(AppAction::DocRead, Some(&a)));
@@ -157,20 +263,78 @@ fn delegation_checks_org_and_group_and_unknown_names() {
     dir.define_group("g-dept", [Assignment::at("dept-editor", dept.clone())]);
     dir.define_group("g-org", [Assignment::org("org-biller")]);
 
-    let dept_manager = dir.rights(&Membership {
-        admin: false,
-        assignments: vec![Assignment::at("dept-editor", dept.clone())],
-        groups: Vec::new(),
-    });
+    let dept_manager = dir.rights(
+        &Membership {
+            admin: false,
+            assignments: vec![Assignment::at("dept-editor", dept.clone())],
+            groups: Vec::new(),
+        },
+        0,
+    );
     assert!(dir.may_change_group(&dept_manager, "g-dept"));
     assert!(!dir.may_change_group(&dept_manager, "g-org"));
     assert!(!dir.may_change_group(&dept_manager, "missing-group"));
     assert!(!dir.may_grant_role(&dept_manager, "missing-role"));
     assert!(!dir.may_grant_assignment(&dept_manager, &Assignment::org("missing-role")));
 
-    let admin = dir.rights(&Membership::admin());
+    let admin = dir.rights(&Membership::admin(), 0);
     assert!(dir.may_grant_role(&admin, "org-biller"));
     assert!(dir.may_change_group(&admin, "g-org"));
     assert!(may_manage_user(&admin, "alice", &dept_manager, "bob"));
     assert!(!may_manage_user(&admin, "alice", &admin, "alice"));
+}
+
+#[test]
+fn assignment_expires_exactly_at_until() {
+    let dept = Place::new("dept");
+    let mut dir = Directory::<AppAction>::new();
+    dir.add_place(dept.clone(), None);
+    dir.define_role("editor", ["doc.read", "doc.write"]);
+    dir.define_group(
+        "g-temp",
+        [Assignment::at("editor", dept.clone()).until(200)],
+    );
+
+    let direct = Membership {
+        admin: false,
+        assignments: vec![Assignment::at("editor", dept.clone()).until(100)],
+        groups: Vec::new(),
+    };
+    assert!(
+        dir.rights(&direct, 99)
+            .allows(AppAction::DocWrite, Some(&dept))
+    );
+    assert!(
+        !dir.rights(&direct, 100)
+            .allows(AppAction::DocWrite, Some(&dept))
+    );
+    assert!(
+        !dir.rights(&direct, 101)
+            .allows(AppAction::DocWrite, Some(&dept))
+    );
+
+    let grouped = Membership {
+        admin: false,
+        assignments: Vec::new(),
+        groups: vec!["g-temp".to_owned()],
+    };
+    assert!(
+        dir.rights(&grouped, 199)
+            .allows(AppAction::DocRead, Some(&dept))
+    );
+    assert!(
+        !dir.rights(&grouped, 200)
+            .allows(AppAction::DocRead, Some(&dept))
+    );
+
+    let forever = Membership {
+        admin: false,
+        assignments: vec![Assignment::at("editor", dept.clone())],
+        groups: Vec::new(),
+    };
+    assert!(
+        dir.rights(&forever, i64::MAX)
+            .allows(AppAction::DocRead, Some(&dept))
+    );
+    assert!(dir.rights(&Membership::admin(), i64::MAX).is_admin());
 }
