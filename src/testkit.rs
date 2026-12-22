@@ -8,6 +8,8 @@
 //! A pass is not proof: the suite cannot see what an app stores, whether its pending tokens can be
 //! guessed, or limits looser than [`Limits`].
 //!
+//! [`replace`] is a separate suite for atomic TOTP replacement (`replace::App`, `replace::run`).
+//!
 //! ```no_run
 //! # fn fresh() -> MyApp { unimplemented!() }
 //! # struct MyApp;
@@ -19,6 +21,8 @@
 //! # }
 //! auth::testkit::run(fresh, &auth::testkit::Limits::default()).assert_passed();
 //! ```
+
+pub mod replace;
 
 use std::time::{Duration, Instant};
 

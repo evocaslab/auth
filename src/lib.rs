@@ -11,6 +11,8 @@
 //! | [`recovery`] | ten single-use codes, keyed HMAC digests | unbiased symbols, a stolen database does not give the codes |
 //! | [`throttle`] | sliding-window rate limit, lockout rule, pending-login store | refused attempts count; 5 min, 5 wrong codes, single use |
 //! | [`secret`] | XChaCha20-Poly1305 for small secrets, labelled subkeys from one master key | a leaked database alone gives no secret; wrong key, label or AAD fails |
+//! | [`secret::SecretRing`] | the master keys of an app: one active key, old read-only keys, chosen by the stored key id; `reencrypt` moves a value to the active key | an unknown key id is a typed error; encrypt always uses the active key; keys stay out of `Debug` |
+//! | [`admin_reset`] | "admin reset 2FA" contract over the app's `Factors`, `Audit` and `Notifier` | no reset without a fresh step-up; deletes all factors, forces enrolment, audits, alerts |
 //! | [`sealed`] | files at rest: a random data key per item wrapped under the master key, XChaCha20-Poly1305, bound to the app's context ids | a row moved elsewhere does not open; rotation re-wraps only the keys |
 //! | [`key_ring`] | envelope encryption for the app's own record layout: a ring of key-encryption keys and its file, data-key wrap, length-prefixed associated data | a record moved elsewhere does not open; old keys open old records until re-wrapped; an open ring file is refused and never replaced |
 //! | [`second_factor`] | factor model shared by TOTP, security keys and recovery codes; `Policy` (off / optional / required + grace) and `decide` | recovery codes never satisfy `required`; the last primary factor cannot be removed |
@@ -19,7 +21,7 @@
 //! | [`sign_in`] | the flow from password to full session: `Engine::password_step` -> `Next`, `begin` / `finish`, `may_change_factors` | one answer and one hash for every wrong password; lock per (login, client) and a failure ceiling per login for requests without a known device; pending by random token; no factor change from a pending session |
 //! | [`session`] | when a signed-in session ends: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, cleanup `cutoffs` | both limits, no default; activity never extends the lifetime |
 //! | [`session_cap`] | a session that holds less than its user: `Cap` over permission `Class`es, `narrow`, `permits`, `limit`, a column text | access is rights ∩ cap, administrators included; no operation widens a cap; unknown text is refused |
-//! | `access` (feature `access`) | pure access evaluator generic over `Action`: `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, delegation checks, and `laws` test kit | default deny, unknown names grant nothing, order-free union, subtree scope, grant only what you hold |
+//! | `access` (feature `access`) | pure access evaluator generic over `Action`: `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, delegation checks, role `Template`s copied into a tenant, and `laws` test kit | default deny, unknown names grant nothing, order-free union, subtree scope, grant only what you hold |
 //! | [`step_up`] | `StepUp`: password, TOTP code or fresh passkey assertion, typed `Outcome` | a TOTP code is accepted once; a stale assertion is refused |
 //! | [`email_link`] | one-time e-mail links: `Purpose`, `issue`, `check` -> `Outcome`; sign-in links bound to the asking browser, 8-digit code; `RevokeAll` for "this was not me" | `GET` never spends; a sign-in link is a first factor only; 5 wrong codes kill the link |
 //! | [`device`] | known devices for the new-device alert: `issue` a device cookie, `classify` -> `Seen` (`Known`, `New`, `Missing`), `alert` | only a successful sign-in alerts; digests only; forgotten after 400 days |
@@ -49,6 +51,7 @@ mod hmac;
 
 #[cfg(feature = "access")]
 pub mod access;
+pub mod admin_reset;
 #[cfg(feature = "axum")]
 pub mod axum;
 pub mod device;
