@@ -198,6 +198,8 @@ from the text above, this section wins.
 - A breaking change is a major version (minor while `0.x`) with a __Migration__ line in `CHANGELOG.md`.
 - Releases: only `just release <version>` from a green `main` (tag = `Cargo.toml` version, CHANGELOG section,
   `cargo-semver-checks`). Tags are never moved or deleted; a bad release is superseded by the next patch.
+- Version stamp: none, on purpose. A library is not a running build: consumers pin a tag or a registry version
+  (visible in their `Cargo.lock`), and HQ's `just repos-versions` compares the newest tag with the code.
 - Dependencies: `cargo deny check` is a gate stage (`deny.toml`); keep the dependency list short, a library's
   dependencies become every consumer's.
 - Refactoring ([HQ refactoring-and-smells](https://github.com/evocaslab/hq/blob/main/practices/refactoring-and-smells.md)):
