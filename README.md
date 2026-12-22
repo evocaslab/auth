@@ -52,7 +52,7 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
 | `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
 | `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
-| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes, single use) |
+| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes counted by `reserve`, single use) |
 | `secret` | XChaCha20-Poly1305 for small secrets (TOTP seeds) under labelled HMAC subkeys of one master `Key`; AAD-bound; key from bytes, hex or a `0600` file |
 | `sealed` | files at rest: `seal` / `open` with a random data key per item, wrapped under a labelled subkey of the master `Key`; XChaCha20-Poly1305; both bound to a `Context` of the app's ids, so a moved row does not open; the app stores `Sealed { key_id, wrapped_key, content }` and limits the size (one piece, in memory) |
 | `key_ring` | envelope encryption for an app's own record layout: a ring of key-encryption keys (rotation) in a `0600` file that is never replaced, data-key wrap, value `encrypt` / `decrypt`, length-prefixed associated data; XChaCha20-Poly1305 |
@@ -141,8 +141,10 @@ Why `webauthn-rs-core` and what the wrapper checks itself:
 [docs/decisions/0002](https://github.com/evocaslab/auth/blob/main/docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
 unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
 the `webauthn` module doc says how to count and, if wanted, convert stored rows.
-Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
-recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
+Before a code or assertion is checked, count the attempt with `throttle::PendingStore::reserve`; after a right one,
+`take` the token. Show recovery codes when the first factor is enrolled. Adding or removing a factor on a signed-in
+session needs a fresh `step_up::Grant` (the registration calls do not ask for one), and call `may_remove` in the
+"remove a factor" handler.
 
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
