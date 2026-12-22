@@ -151,6 +151,8 @@ git worktree add -b <type>/<short-name> .worktrees/<short-name> origin/main
 - Single Rust crate: `Cargo.toml`, `src/` (library modules, one per feature area) and `tests/*.rs` (integration and
   property tests, `tests/support/` helpers, `tests/fixtures/`). The root `pyproject.toml` holds only the tooling for
   repo scripts (`scripts/`, `tests/*.py`), with no Python packages.
+- `rust-version` in `Cargo.toml` is what consumers need and may trail the pinned toolchain (`rust-toolchain.toml`);
+  raise it only when the code needs a newer Rust.
 - `justfile` imports one module per area from `just/<module>.just`; recipes are `<prefix>-<action>`
   with a one-line comment above. Longer shell goes to `scripts/<module>/`.
 
