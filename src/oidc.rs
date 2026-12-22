@@ -501,8 +501,7 @@ impl Provider {
                 iss: iss.to_owned(),
                 amr: claims
                     .auth_method_refs()
-                    .map(|m| m.iter().map(|a| a.as_str().to_owned()).collect())
-                    .unwrap_or_default(),
+                    .map_or_default(|m| m.iter().map(|a| a.as_str().to_owned()).collect()),
                 acr: claims.auth_context_ref().map(|a| a.as_str().to_owned()),
                 auth_time,
             },

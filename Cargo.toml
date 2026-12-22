@@ -68,6 +68,9 @@ zeroize = { version = "1.9.1", features = ["derive"] }
 missing_docs = "deny"
 unsafe_code = "forbid"
 
+[lints.cargo]
+unused_dependencies = "warn"
+
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
@@ -100,6 +103,10 @@ required-features = ["oidc"]
 
 [[test]]
 name = "testkit"
+required-features = ["testkit"]
+
+[[test]]
+name = "testkit_replace"
 required-features = ["testkit"]
 
 [[test]]

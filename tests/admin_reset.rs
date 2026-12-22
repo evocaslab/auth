@@ -1,0 +1,163 @@
+//! The admin reset of 2FA: step-up required, factors deleted, enrolment forced, one audit record, one alert.
+
+use std::cell::RefCell;
+
+use auth::admin_reset::{
+    AlertRequest, Audit, AuditRecord, Done, Factors, Notifier, Outcome, Refusal, Request, reset,
+};
+use auth::mail::MailKind;
+use auth::step_up::{Grant, Method};
+use auth::{Error, Result};
+use time::{Duration, OffsetDateTime};
+
+#[derive(Default)]
+struct App {
+    events: RefCell<Vec<String>>,
+    audit: RefCell<Vec<AuditRecord>>,
+    alerts: RefCell<Vec<AlertRequest>>,
+    fail_delete: bool,
+    fail_audit: bool,
+    fail_mail: bool,
+}
+
+impl Factors for App {
+    fn delete_all(&self, user: &str) -> Result<usize> {
+        if self.fail_delete {
+            return Err(Error::Store("down".to_owned()));
+        }
+        self.events.borrow_mut().push(format!("delete {user}"));
+        Ok(3)
+    }
+
+    fn require_enrolment(&self, user: &str) -> Result<()> {
+        self.events.borrow_mut().push(format!("enrol {user}"));
+        Ok(())
+    }
+}
+
+impl Audit for App {
+    fn record(&self, record: &AuditRecord) -> Result<()> {
+        if self.fail_audit {
+            return Err(Error::Store("log down".to_owned()));
+        }
+        self.audit.borrow_mut().push(record.clone());
+        Ok(())
+    }
+}
+
+impl Notifier for App {
+    fn notify(&self, request: &AlertRequest) -> Result<()> {
+        if self.fail_mail {
+            return Err(Error::Mail("queue down"));
+        }
+        self.alerts.borrow_mut().push(request.clone());
+        Ok(())
+    }
+}
+
+fn now() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")
+}
+
+fn grant(at: OffsetDateTime) -> Grant {
+    Grant {
+        method: Method::Password,
+        granted_at: at,
+        expires_at: at + Duration::minutes(5),
+        totp_step: None,
+    }
+}
+
+fn request(grant: Option<&Grant>, at: OffsetDateTime) -> Request<'_> {
+    Request {
+        actor: "admin-1",
+        target: "user-9",
+        grant,
+        now: at,
+    }
+}
+
+#[test]
+fn a_reset_deletes_forces_enrolment_audits_and_alerts() {
+    let app = App::default();
+    let proof = grant(now());
+    let out = reset(&app, &app, &app, &request(Some(&proof), now())).expect("runs");
+    assert_eq!(
+        out,
+        Outcome::Done(Done {
+            removed: 3,
+            alerted: true
+        })
+    );
+    assert_eq!(*app.events.borrow(), ["delete user-9", "enrol user-9"]);
+    assert_eq!(
+        *app.audit.borrow(),
+        [AuditRecord {
+            actor: "admin-1".to_owned(),
+            target: "user-9".to_owned(),
+            action: "admin_reset_2fa",
+            removed: 3,
+            at: now(),
+        }]
+    );
+    let alerts = app.alerts.borrow();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].user, "user-9");
+    assert_eq!(alerts[0].kind, MailKind::FactorChanged);
+}
+
+#[test]
+fn no_step_up_or_a_stale_one_changes_nothing() {
+    let app = App::default();
+    let stale = grant(now() - Duration::minutes(10));
+    for proof in [None, Some(&stale)] {
+        let out = reset(&app, &app, &app, &request(proof, now())).expect("runs");
+        assert_eq!(out, Outcome::Refused(Refusal::StepUpRequired));
+    }
+    assert!(app.events.borrow().is_empty());
+    assert!(app.audit.borrow().is_empty());
+    assert!(app.alerts.borrow().is_empty());
+}
+
+#[test]
+fn a_store_failure_stops_before_the_audit_and_the_alert() {
+    let app = App {
+        fail_delete: true,
+        ..App::default()
+    };
+    let proof = grant(now());
+    assert_eq!(
+        reset(&app, &app, &app, &request(Some(&proof), now())),
+        Err(Error::Store("down".to_owned()))
+    );
+    assert!(app.audit.borrow().is_empty() && app.alerts.borrow().is_empty());
+}
+
+#[test]
+fn an_audit_failure_is_an_error_and_sends_no_alert() {
+    let app = App {
+        fail_audit: true,
+        ..App::default()
+    };
+    let proof = grant(now());
+    assert!(reset(&app, &app, &app, &request(Some(&proof), now())).is_err());
+    assert!(app.alerts.borrow().is_empty());
+}
+
+#[test]
+fn a_mail_failure_is_reported_and_does_not_undo_the_reset() {
+    let app = App {
+        fail_mail: true,
+        ..App::default()
+    };
+    let proof = grant(now());
+    let out = reset(&app, &app, &app, &request(Some(&proof), now())).expect("runs");
+    assert_eq!(
+        out,
+        Outcome::Done(Done {
+            removed: 3,
+            alerted: false
+        })
+    );
+    assert_eq!(app.audit.borrow().len(), 1);
+}

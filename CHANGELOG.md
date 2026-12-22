@@ -10,6 +10,16 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
+  driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
+  `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
+  `begin` supersedes the first.
+- `access`: role templates. `Template { name, actions }` and `Directory::copy_template(&template, role)` copy a
+  template's action names into a tenant's role; the copy does not follow later changes of the template.
+- `secret::SecretRing` (one active master key, old read-only keys chosen by the stored key id, `encrypt`, `decrypt`,
+  `reencrypt` -> `Option<Stored>`), `secret::Stored` and `Error::UnknownKey`; a key-backup rule in the `SecretRing`
+  docs. New module `admin_reset`: the "admin reset 2FA" contract (`Factors`, `Audit`, `Notifier`, `reset`), which needs a
+  fresh step-up, deletes all factors, forces enrolment, audits and requests an alert mail.
 - `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
   `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
   (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
@@ -44,6 +54,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: `access`: the session `Cap` is the last AND of every check, structurally. `Rights::allows` and
+  `Rights::allows_anywhere` are no longer public; use `Rights::permits(cap, action, place)` and the new
+  `Rights::permits_anywhere(cap, action)`. `Rights::explain`, `Directory::holders`, `may_grant_role`,
+  `may_grant_assignment`, `may_change_group` and `may_manage_user` take a `Cap` (after the rights / before the action;
+  `may_manage_user` also refuses when the cap refuses `Class::Manage`), administrators included. New law
+  `access::laws::cap_is_the_last_and` in `run_all`. __Migration__: pass the session's cap to each call; `Cap::full()`
+  keeps the old uncapped answer where an app means "whatever the session".
 - Breaking: raise MSRV to Rust 1.99.1 (matches `rust-toolchain.toml`). __Migration__: Rust 1.99.1 or newer (was 1.89).
 - Breaking: `oidc::Provider::new` takes `oidc::Metadata`, and refuses a callback without `iss` (RFC 9207) when the
   provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of

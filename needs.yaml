@@ -20,6 +20,9 @@ needs:
   - {kind: tool, name: cargo-deny, contexts: [develop, ci], level: required,
      why: "the gate checks advisories, licenses and sources (cargo deny check)", check: command,
      fix: "cargo install --locked cargo-deny"}
+  - {kind: tool, name: cargo-shear, contexts: [develop, ci], level: required,
+     why: "the gate fails on an unused dependency (cargo shear)", check: command,
+     fix: "cargo install --locked cargo-shear"}
   - {kind: tool, name: cargo-nextest, contexts: [develop, test, ci], level: required,
      why: "runs the Rust tests and prints the slowest (.config/nextest.toml)", check: command,
      fix: "cargo install --locked cargo-nextest"}
