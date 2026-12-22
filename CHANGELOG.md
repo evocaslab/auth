@@ -10,6 +10,8 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `access`: role templates. `Template { name, actions }` and `Directory::copy_template(&template, role)` copy a
+  template's action names into a tenant's role; the copy does not follow later changes of the template.
 - `secret::SecretRing` (one active master key, old read-only keys chosen by the stored key id, `encrypt`, `decrypt`,
   `reencrypt` -> `Option<Stored>`), `secret::Stored` and `Error::UnknownKey`; a key-backup rule in the `SecretRing`
   docs. New module `admin_reset`: the "admin reset 2FA" contract (`Factors`, `Audit`, `Notifier`, `reset`), which needs a

@@ -219,13 +219,16 @@ pub enum Path {
     },
 }
 
-/// A named set of stored action names that a tenant copies into one of its own roles with
-/// [`Directory::copy_template`]. The copy is independent: later edits to the template never reach it.
+/// A named set of action names an app ships as a starting point for a tenant's roles.
+///
+/// A template is data, not a role: [`Directory::copy_template`] copies its actions into the
+/// directory under a role name, and the copy never follows later edits of the template. Unknown
+/// names are kept as text and grant nothing once copied, like any stored role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
-    /// The template's name, for example `"editor"`.
+    /// The template's own name (for example `"editor"`); a copied role may use another name.
     pub name: String,
-    /// The stored action names the template grants.
+    /// Stored action names, as in [`Directory::define_role`].
     pub actions: Vec<String>,
 }
 
