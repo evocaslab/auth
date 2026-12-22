@@ -100,6 +100,10 @@ name = "testkit"
 required-features = ["testkit"]
 
 [[test]]
+name = "testkit_replace"
+required-features = ["testkit"]
+
+[[test]]
 name = "access"
 required-features = ["access"]
 
