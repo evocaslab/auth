@@ -1,11 +1,6 @@
 //! Random operation sequences against `sign_in::Engine`, checked against what must always hold.
 //! Dependency-free and seeded like `tests/properties.rs`: a failing case names its seed.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;

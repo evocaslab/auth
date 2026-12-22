@@ -2,11 +2,6 @@
 //! No property library (a dependency decision for the maintainer): the state machine is enumerated in full up to a
 //! small depth, adversarial inputs are written out, and every clock is a passed-in value, never a sleep.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::password::{Hasher, Params};
 use auth::second_factor::{Enrolled, Factor, Policy, may_remove};
 use auth::step_up::{Credentials, Method, Outcome, Proof, Refusal, StepUp};

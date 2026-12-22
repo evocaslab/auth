@@ -1,10 +1,5 @@
 //! Files sealed at rest (`auth::sealed`): round trip, tampering, wrong context, and the stored layout.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::Error;
 use auth::sealed::{Context, Sealed, open, seal};
 use auth::secret::{Key, NONCE_LEN, OVERHEAD};

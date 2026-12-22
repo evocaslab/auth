@@ -3,11 +3,6 @@
 //! case names its seed and input). Moving to `proptest` (with shrinking) is a dependency decision, see
 //! `docs/backlog/B-261110-proptest-for-property-tests.md`.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::key_ring::KeyRing;
 use auth::password::pwned;
 use auth::secret::Key;

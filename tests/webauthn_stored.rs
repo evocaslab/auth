@@ -2,11 +2,6 @@
 //! every check still holds for them. The fixture holds the exact bytes `CredentialStore` held; the software
 //! authenticator derives the matching private keys.
 #![cfg(feature = "webauthn")]
-#![expect(
-    clippy::unwrap_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 #[path = "support/authenticator.rs"]
 mod authenticator;
 

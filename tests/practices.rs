@@ -2,12 +2,6 @@
 //! rule 8; the rules are in practices/auth-and-security.md). Changing one is a behavior change for
 //! every consumer: CHANGELOG entry.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::email;
 use auth::key_ring::KeyRing;
 use auth::password::{Hasher, MAX_PASSWORD_LEN, Params, Policy, pwned};

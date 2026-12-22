@@ -1,10 +1,5 @@
 //! The `axum` feature against a real router and a tiny fake authority.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::axum::{
     AuthRejection, AuthenticateError, SessionAuthority, clear_session_cookie, ensure_stepped_up,
     require_auth, resolve_session, session_cookie,

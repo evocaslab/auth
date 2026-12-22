@@ -1,11 +1,6 @@
 //! The key ring and its envelope parts: the file format, the data-key wrap, the associated-data framing, and the
 //! stored layout.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use std::fs;
 
 use auth::key_ring::{self, Error, KeyRing, RingKey, WRAPPED_LEN};

@@ -1,10 +1,5 @@
 //! The rules of the sign-in engine, each one as an attack that must fail.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;

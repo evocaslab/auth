@@ -1,11 +1,6 @@
 //! The staging stores: the writes a ceremony makes, recorded for an app to apply to its database. A whole
 //! ceremony through them is in `tests/webauthn.rs`.
 #![cfg(feature = "webauthn")]
-#![expect(
-    clippy::unwrap_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::webauthn::{
     CeremonyStaging, CeremonyStore, Credential, CredentialStaging, CredentialStore, UserHandle,
 };

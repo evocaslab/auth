@@ -3,11 +3,6 @@
 //! `decide_login`. Dependency-free (a property library is a maintainer decision,
 //! `docs/backlog/B-261110-proptest-for-property-tests.md`); time is a plain value, never a sleep.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use auth::federation::Assurance;
 use auth::second_factor::{
     Account, Decision, Enrolled, Factor, Login, Policy, decide, decide_login, may_remove,

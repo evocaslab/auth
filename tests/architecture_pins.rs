@@ -2,11 +2,6 @@
 //! `tests/*.rs` file, the feature table names the `Cargo.toml` features, and a sequence participant tagged
 //! `[module]` names a real `src/` module.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use std::collections::BTreeSet;
 use std::fs;
 

@@ -1,11 +1,6 @@
 //! The attack suite against a small app on the engine (passes), then the same app with one hole at a
 //! time (each is found). Without the second half the suite could pass everything.
 
-#![expect(
-    clippy::expect_used,
-    reason = "a failing test should panic with its cause"
-)]
-
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
