@@ -74,7 +74,7 @@ def last_runs(repo: Path) -> dict[str, dt.date]:
     """Map each chore id to the committer date of its newest `Chore:` trailer reachable from HEAD."""
     result = subprocess.run(  # noqa: S603 - fixed git command, no shell
         # The repo is chosen at run time: its own .git/config must not get to run a command.
-        [  # noqa: S607
+        [  # noqa: S607 - git from PATH, fixed arguments
             "git",
             "-c",
             "core.fsmonitor=false",
