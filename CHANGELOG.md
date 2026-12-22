@@ -10,6 +10,10 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `secret::SecretRing` (one active master key, old read-only keys chosen by the stored key id, `encrypt`, `decrypt`,
+  `reencrypt` -> `Option<Stored>`), `secret::Stored` and `Error::UnknownKey`; a key-backup rule in the `SecretRing`
+  docs. New module `admin_reset`: the "admin reset 2FA" contract (`Factors`, `Audit`, `Notifier`, `reset`), which needs a
+  fresh step-up, deletes all factors, forces enrolment, audits and requests an alert mail.
 - `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
   `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
   (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
