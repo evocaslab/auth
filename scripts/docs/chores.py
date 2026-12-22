@@ -73,7 +73,16 @@ def load(path: Path) -> tuple[list[Chore], list[str]]:
 def last_runs(repo: Path) -> dict[str, dt.date]:
     """Map each chore id to the committer date of its newest `Chore:` trailer reachable from HEAD."""
     result = subprocess.run(  # noqa: S603 - fixed git command, no shell
-        ["git", "-C", str(repo), "log", "--format=%cs%x09%(trailers:key=Chore,valueonly,separator=%x2C)"],  # noqa: S607
+        # The repo is chosen at run time: its own .git/config must not get to run a command.
+        [  # noqa: S607 - git from PATH, fixed arguments
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(repo),
+            "log",
+            "--format=%cs%x09%(trailers:key=Chore,valueonly,separator=%x2C)",
+        ],
         capture_output=True,
         text=True,
         check=True,
