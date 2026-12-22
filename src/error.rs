@@ -18,6 +18,9 @@ pub enum Error {
     Key(String),
     /// A stored secret could not be decrypted: tampered, too short, or the wrong key, label or AAD.
     Decrypt,
+    /// A stored value names a key id that the [`secret::SecretRing`](crate::secret::SecretRing) does not hold: the
+    /// key was dropped or lost. The text is the id, never key material.
+    UnknownKey(String),
     /// The ids cannot form a [`sealed::Context`](crate::sealed::Context); the text says which rule.
     Context(&'static str),
     /// A stored [`session_cap::Cap`](crate::session_cap::Cap) text is not one this version writes; refuse
@@ -55,6 +58,7 @@ impl fmt::Display for Error {
             Self::Qr => f.write_str("text too long for a QR code"),
             Self::Key(why) => write!(f, "invalid key: {why}"),
             Self::Decrypt => f.write_str("cannot decrypt the stored secret"),
+            Self::UnknownKey(id) => write!(f, "no key {id} in the key ring"),
             Self::Context(why) => write!(f, "invalid sealing context: {why}"),
             Self::Cap => f.write_str("unknown session cap"),
             Self::Email(rule) => write!(f, "invalid e-mail address: {rule}"),
