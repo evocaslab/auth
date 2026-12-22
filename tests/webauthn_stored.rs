@@ -2,7 +2,6 @@
 //! every check still holds for them. The fixture holds the exact bytes `CredentialStore` held; the software
 //! authenticator derives the matching private keys.
 #![cfg(feature = "webauthn")]
-
 #[path = "support/authenticator.rs"]
 mod authenticator;
 
