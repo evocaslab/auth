@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-19.
+Reviewed against the code on 2026-12-21.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -82,7 +82,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/email_link.rs` | one-time e-mail links: `Purpose`, `issue` -> `Issued` (token, binding, code, `Stored` row), `check` -> `Outcome`; pure |
 | `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `alert`; pure |
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
-| `src/secret.rs` | secrets at rest: `Key` and subkeys |
+| `src/secret.rs` | secrets at rest: `Key` and subkeys; `SecretRing` (one active key, old read-only keys, `reencrypt`) |
 | `src/sealed.rs` | files at rest: `seal` / `open` under a data key per item, wrapped by `Key`; `Context` of ids; pure, the app stores `Sealed` |
 | `src/key_ring.rs` | envelope encryption for an app's own record layout: `KeyRing` of key-encryption keys, its `0600` file, data-key wrap, value `encrypt` / `decrypt`, `associated_data` framing |
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
@@ -94,6 +94,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/recovery.rs` | single-use recovery codes and their keyed digests |
 | `src/federation.rs` | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in` -> `Decision`, `may_link`, `may_unlink`, `assurance` -> `Assurance`; no protocol, pure |
 | `src/oidc.rs` | feature `oidc`: `Provider` (authorize URL, callback checks, step-up) over `openidconnect`; returns `federation::Identity` and `Claims`; stores nothing, the app keeps the `Pending` value; the clock is an argument |
+| `src/admin_reset.rs` | "admin reset 2FA" contract: `Factors`, `Audit`, `Notifier` traits, `reset` (step-up required); no storage, pure |
 | `src/second_factor.rs` | `Factor`, `Policy`, `Login`, `Decision`, `decide`, `decide_login`, `may_remove`; no I/O |
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
@@ -107,6 +108,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/session_cap.rs` | the cap's laws, one test each, over every cap and class |
 | `tests/access.rs` | feature `access`: the six `access::laws` over a sample `Action` catalogue, plus admin/cap and cycle checks |
 | `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
+| `tests/secret_ring.rs` | master-key ring: unknown id, old key decrypts, rotation round trip, redacted `Debug` |
+| `tests/admin_reset.rs` | admin reset 2FA: step-up required, factors deleted, enrolment forced, audit and alert |
 | `tests/key_ring.rs` | key ring: file format and mode, never replaced, redacted `Debug`, wrap and value round trip, and a stored value made before the move |
 | `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
@@ -155,6 +158,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   key, and the stored layout does not change (`tests/sealed.rs`, `tests/practices.rs`).
 - A key ring's file and what its keys wrapped or sealed stay readable; a ring file open to group or others is refused,
   an existing one is never replaced, and no error or `Debug` output carries a key (`tests/key_ring.rs`).
+- A master-key ring encrypts only with its active key and opens by the stored key id; an unknown id is `Error::UnknownKey`,
+  never a panic (`tests/secret_ring.rs`). An admin reset runs only with a fresh step-up and always audits and alerts
+  (`tests/admin_reset.rs`).
 - A recovery code never satisfies a `Required` policy; the last primary factor cannot be removed under it
   (`src/second_factor.rs` tests, `tests/practices.rs`).
 
@@ -168,7 +174,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | Context | Owns (`src/`) | Glossary terms |
 | --- | --- | --- |
 | identity | `password`, `email`, `secret`, `sealed`, `key_ring`, `random`, `hmac`, `error` | user, password, secret, sealed item, key ring |
-| factors | `second_factor`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
+| factors | `second_factor`, `admin_reset`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `access`, `axum` | token, session, session cap, access, e-mail link, known device, mail |
 | flow | `sign_in`, `testkit` | pending sign-in, second step |
 <!-- context-map:end -->
@@ -186,6 +192,8 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | access | `access` (`Action`, `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`): pure role/group/subtree evaluator and delegation checks ("grant only what you hold"); `access::laws` is its law test kit | the app's `Action` enum, the tenant's stored roles/groups/place tree, and the per-tenant lock |
 | idle timeout, lifetime | `session::Policy`: the longest pause between two requests, and the longest time from sign-in (absolute, activity does not extend it) | the numbers, chosen per app; the cookie's `Max-Age` |
 | sealed item | `sealed::Sealed`: content under its own data key, the data key wrapped under the master key, bound to a `sealed::Context` of ids | an uploaded file or other large private value and its row |
+| secret ring | `secret::SecretRing`: the app's master keys, one active and old read-only ones, picked by the key id stored beside each value; `reencrypt` moves a value to the active key | the key files, the backup of the keys, and the background job that re-encrypts rows |
+| admin reset | `admin_reset::reset`: a fresh step-up, then all factors deleted, enrolment forced, an audit record, an alert request | who may reset whom, the factor tables, the audit log and the mail queue |
 | key ring | `key_ring::KeyRing`: the key-encryption keys, newest first; the newest wraps data keys, the older ones open what a rotation has not reached | the key file's path, the record layout, the labels and the rotation job |
 | relying party set | `webauthn::RelyingPartySet`: one relying party per RP ID, picked by the request's host; a key belongs to one RP ID | the list of addresses the app is served at, and the `rp_id` column |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |

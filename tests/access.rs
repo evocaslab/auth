@@ -341,9 +341,28 @@ fn assignment_expires_exactly_at_until() {
 
 #[test]
 fn a_copied_role_does_not_change_when_the_template_changes() {
+    let mut template = Template::new("editor", ["doc.write"]);
+    let mut dir = Directory::<AppAction>::new();
+    dir.copy_template(&template, "tenant-editor");
+
+    template.actions.push("org.billing".to_owned());
+    template.actions.retain(|a| a != "doc.write");
+
+    let member = Membership {
+        admin: false,
+        assignments: vec![Assignment::org("tenant-editor")],
+        groups: Vec::new(),
+    };
+    let rights = dir.rights(&member, 0);
+    assert!(rights.allows(AppAction::DocWrite, None));
+    assert!(!rights.allows(AppAction::OrgBilling, None));
+}
+
+#[test]
+fn a_copied_role_takes_a_new_template_version_only_when_copied_again() {
     let mut template = Template::new("editor", ["doc.read", "doc.write"]);
     let mut dir = Directory::<AppAction>::new();
-    dir.define_role_from("editor", &template);
+    dir.copy_template(&template, "editor");
     let member = Membership {
         assignments: vec![Assignment::org("editor")],
         ..Membership::default()
@@ -357,7 +376,7 @@ fn a_copied_role_does_not_change_when_the_template_changes() {
     assert!(!dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
 
     // Copying again is the explicit way to take the new version.
-    dir.define_role_from("editor", &template);
+    dir.copy_template(&template, "editor");
     assert!(dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
     assert!(!dir.rights(&member, 0).allows(AppAction::DocWrite, None));
 }
@@ -366,7 +385,7 @@ fn a_copied_role_does_not_change_when_the_template_changes() {
 fn a_template_with_unknown_names_grants_nothing_for_them() {
     let template = Template::new("odd", ["doc.read", "no.such.action"]);
     let mut dir = Directory::<AppAction>::new();
-    dir.define_role_from("odd", &template);
+    dir.copy_template(&template, "odd");
     let rights = dir.rights(
         &Membership {
             assignments: vec![Assignment::org("odd")],
