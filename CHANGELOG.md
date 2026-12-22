@@ -112,6 +112,11 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 - The XChaCha20-Poly1305 cipher now wipes its own copy of the key when dropped (the `zeroize` feature).
 - `key_ring::create_file` gives each call its own staged file: two threads creating one path could make one fail or
   remove the other's staged file.
+- `throttle::PendingStore::insert` carried no failure count over: repeating the password step refilled the wrong-code
+  budget. The owner's live earlier entry now hands its count on.
+- `throttle::Throttle::check` recorded refused attempts, so `Retry-After` was too early and a client that waited as
+  told was refused again. Only allowed attempts are recorded; the answer is exact. `Throttle::clear` documents the key
+  rule (clear the client-plus-identity key, never a client-only key).
 
 ## [0.12.0] - 2026-12-14
 
