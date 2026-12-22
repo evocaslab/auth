@@ -11,6 +11,12 @@ path = ["**.md", "docs/**"]
 SPDX-FileCopyrightText = "2026 EvoCASLab"
 SPDX-License-Identifier = "CC-BY-4.0"
 
+# The AAGUID model names, taken from kanidm/webauthn-rs (source and commit in the file's header).
+[[annotations]]
+path = "src/webauthn/aaguid.txt"
+SPDX-FileCopyrightText = "kanidm/webauthn-rs contributors"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Name and logo: see TRADEMARKS.md.
 [[annotations]]
 path = "brand/**"
