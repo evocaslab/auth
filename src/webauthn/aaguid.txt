@@ -2,8 +2,8 @@
 # hyphenated form, one space, the name. Lines starting with `#` are comments.
 #
 # Data version: 1
-# Source: kanidm/webauthn-rs, device-catalog/src/data/yubico.rs at commit 6d182422db9abeda5e58caa7f64bbae47c985330
-#   https://github.com/kanidm/webauthn-rs/blob/6d182422db9abeda5e58caa7f64bbae47c985330/device-catalog/src/data/yubico.rs
+# Source: kanidm/webauthn-rs, the public file device-catalog/src/data/yubico.rs as committed on 2026-10-30
+#   https://github.com/kanidm/webauthn-rs/commits/master/device-catalog/src/data/yubico.rs
 #
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
 # distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
