@@ -391,8 +391,10 @@ mod webauthn_rows {
                 last_used_at: None,
                 discoverable: rng.next() & 1 == 1,
                 rp_id: "example.com".to_owned(),
+                aaguid: None,
             };
             let _ = credential.sign_count();
+            let _ = (credential.attachment(), credential.transport_hints());
             let mut credentials = MemoryStore::default();
             assert!(credentials.insert(&credential).expect("infallible"));
             let mut ceremonies = MemoryStore::default();

@@ -99,7 +99,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/sign_in.rs` | `Engine`: password step, pending sign-ins by random token, counted second steps, `may_change_factors`; in memory, the app loads accounts and checks factors |
 | `src/testkit.rs` | feature `testkit`: `App` (the app drives its own routes), `run` -> `Report` of broken sign-in rules; uses no other module |
 | `src/step_up.rs` | `StepUp`: password, TOTP or fresh passkey assertion to `Outcome`; takes the passkey result as data, so needs no feature |
-| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs`; `webauthn/staging.rs` holds `CredentialStaging` and `CeremonyStaging`, the two traits over an in-memory copy that records the writes; `webauthn/set.rs` holds `RelyingPartySet`, one relying party per RP ID for an app reached at several hosts |
+| `src/webauthn.rs` | feature `webauthn`: `RelyingParty` over `webauthn-rs-core` and the storage traits `CredentialStore`, `CeremonyStore`; owns no storage, its only clock use is the ceremony expiry; the encodings of a stored row are in its private submodule `webauthn/stored.rs`; `webauthn/staging.rs` holds `CredentialStaging` and `CeremonyStaging`, the two traits over an in-memory copy that records the writes; `webauthn/set.rs` holds `RelyingPartySet`, one relying party per RP ID for an app reached at several hosts; `webauthn/model.rs` holds `Aaguid`, `Attachment` and `Transport` (display only), with the model names in `webauthn/aaguid.txt` |
 | `src/axum.rs` | feature `axum`: `SessionAuthority` trait, `resolve_session`, `require_auth` middleware with sliding cookie, `session_cookie`, `AuthRejection`; no storage, the app implements the trait |
 | `src/readiness.rs` | startup self-check of RP id, origins, public URL and secrets key, for one relying party (`check`) or a set of them (`check_set`, with key rows per RP ID); pure |
 | `tests/practices.rs` | the promises every consumer gets by upgrading |
@@ -120,7 +120,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/webauthn.rs` | ceremonies against a software authenticator |
 | `tests/relying_party_set.rs` | several relying parties: the decision, the removal guard and the set's readiness |
 | `tests/webauthn_staging.rs` | feature `webauthn`: the staging stores record each write once and nothing else |
-| `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; authenticator in `tests/support/` |
+| `tests/webauthn_stored.rs` | credential rows stored by 0.6.0 (`tests/fixtures/`) keep signing in; also the AAGUID captured at registration and attachment and transports in words; authenticator in `tests/support/` |
 | `tests/oidc.rs` | feature `oidc`: a fake in-process issuer (own RSA or EC key, no network); one test per refused check |
 | `tests/axum.rs` | feature `axum`: a real router with a fake authority: 401, 403, cookie attributes, refresh |
 | `tests/context_map.rs` | the context map below against `src/` |
@@ -197,6 +197,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | admin reset | `admin_reset::reset`: a fresh step-up, then all factors deleted, enrolment forced, an audit record, an alert request | who may reset whom, the factor tables, the audit log and the mail queue |
 | key ring | `key_ring::KeyRing`: the key-encryption keys, newest first; the newest wraps data keys, the older ones open what a rotation has not reached | the key file's path, the record layout, the labels and the rotation job |
 | relying party set | `webauthn::RelyingPartySet`: one relying party per RP ID, picked by the request's host; a key belongs to one RP ID | the list of addresses the app is served at, and the `rp_id` column |
+| AAGUID | `webauthn::Aaguid`: the model an authenticator names at registration; shown in the key list, never a rule | the nullable `aaguid` column and the text for an unknown model |
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |

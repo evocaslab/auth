@@ -2,7 +2,6 @@
 //! its JWKS from the provider metadata and answers the token request through the client function the app
 //! passes. No network.
 #![cfg(feature = "oidc")]
-
 use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;

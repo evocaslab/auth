@@ -1,7 +1,6 @@
 //! WebAuthn ceremonies against a software authenticator (ES256, attestation `none`): the same bytes a
 //! browser would send, signed with a known key.
 #![cfg(feature = "webauthn")]
-
 use auth::Error;
 use auth::password::{Hasher, Params};
 use auth::second_factor::{

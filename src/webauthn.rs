@@ -69,14 +69,24 @@
 //! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included; an app with
 //! one relying party calls it too, since [`crate::readiness::check`] sees no rows.
 //!
+//! # What a key is
+//!
+//! For the app's list of keys, never for a decision: [`Credential::model_name`] (from the AAGUID),
+//! [`Credential::attachment`] and [`Credential::transport_hints`]. Migration of an existing table, once, as a
+//! schema migration: add a nullable 16-byte column, `ALTER TABLE credential ADD COLUMN aaguid BYTEA;`
+//! (`SQLite`: `BLOB`), write it in `insert` and read it with [`Aaguid::from_bytes`]. There is no backfill: rows
+//! stored before keep NULL, an unknown model. Reasons and privacy: `docs/decisions/0005`.
+//!
 //! Flow: `start_registration` -> browser `navigator.credentials.create()` -> `finish_registration`;
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
 //! `examples/second_factor.rs`.
 
+mod model;
 mod set;
 mod staging;
 mod stored;
 
+pub use model::{Aaguid, Attachment, Transport};
 pub use set::{KeyCounts, RelyingPartySet};
 pub use staging::{CeremonyStaging, CredentialStaging, NewCeremony, StateUpdate};
 
@@ -176,6 +186,9 @@ pub struct Credential {
     /// `""` for a row that has none, which works nowhere ([several relying
     /// parties](self#several-relying-parties)).
     pub rp_id: String,
+    /// The authenticator's model, captured at registration; `None` when none was reported and for a row
+    /// stored before the column existed. Its own nullable column ([what a key is](self#what-a-key-is)).
+    pub aaguid: Option<Aaguid>,
 }
 
 impl Credential {
@@ -985,6 +998,9 @@ impl RelyingParty {
             last_used_at: None,
             discoverable: passkey,
             rp_id: self.rp_id().to_owned(),
+            aaguid: Aaguid::from_attestation(
+                answer.credential.response.attestation_object.as_slice(),
+            ),
         };
         if !credentials.insert(&credential).map_err(store_failed)? {
             return Err(refused("credential already registered"));

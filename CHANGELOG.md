@@ -10,6 +10,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `webauthn`: what a key is, for the app's key list. `Credential::aaguid` (`Aaguid`, captured at registration),
+  `Credential::model_name()` from a bundled list (two YubiKey entries, MPL-2.0 data from `kanidm/webauthn-rs`; other
+  models have no name), `Credential::attachment()` (`Attachment`) and `Credential::transport_hints()` (`Transport`)
+  with plain-words `Display`. No accept or reject rule changes. See decision 0005.
+  Breaking: `Credential` has the new field `aaguid`. __Migration__: add a nullable 16-byte column once
+  (`ALTER TABLE credential ADD COLUMN aaguid BYTEA;`, `SQLite` `BLOB`; no backfill), write it in `insert`, read it
+  with `Aaguid::from_bytes`.
 - `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
   driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
   `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
