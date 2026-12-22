@@ -286,8 +286,9 @@ pub mod pwned {
         #[must_use]
         pub fn new(password: &str) -> Self {
             const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            // scan:ignore RS007 the Pwned Passwords range API defines SHA-1; the digest only picks a k-anonymity bucket
-            let mut digest = Sha1::digest(password.as_bytes()); // scan:ignore RS026 not stored: an API lookup key, not a password hash
+            // The Pwned Passwords range API defines SHA-1; the digest is an API lookup key, never stored.
+            // omma:ignore[rust-weak-hash, rust-password-digest] API-defined SHA-1 lookup, not a password hash
+            let mut digest = Sha1::digest(password.as_bytes());
             let mut hex = [0_u8; HASH_LEN];
             for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(digest.iter()) {
                 pair[0] = HEX[usize::from(byte >> 4)];
