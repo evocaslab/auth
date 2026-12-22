@@ -1,7 +1,6 @@
 //! The staging stores: the writes a ceremony makes, recorded for an app to apply to its database. A whole
 //! ceremony through them is in `tests/webauthn.rs`.
 #![cfg(feature = "webauthn")]
-
 use auth::webauthn::{
     CeremonyStaging, CeremonyStore, Credential, CredentialStaging, CredentialStore, UserHandle,
 };

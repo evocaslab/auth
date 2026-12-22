@@ -1,2 +1,6 @@
 # Product names that clippy::doc_markdown would otherwise ask to put in backticks; ".." keeps the defaults.
 doc-valid-idents = ["WebAuthn", "YubiKey", ".."]
+
+# Tests use .unwrap() and .expect() freely; library code (src/) must propagate errors.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

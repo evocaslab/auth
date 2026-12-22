@@ -61,9 +61,9 @@ q-pre-commit-all:
 # Dead code, complexity and maintainability report (not in the gate)
 [group('quality')]
 q-metrics:
-    uv run vulture packages --min-confidence 80
-    uv run radon cc packages -a -nb
-    uv run radon mi packages -nb
+    uv run vulture scripts tests --min-confidence 80
+    uv run radon cc scripts tests -a -nb
+    uv run radon mi scripts tests -nb
 
 # Flag a branch diff that weakens a gate (skipped tests, fewer assertions, --no-verify, raised timeouts, bare suppressions) unless a Gate-change: line records why
 [group('quality')]
