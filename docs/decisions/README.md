@@ -12,3 +12,4 @@ A decision is never edited away: a later one supersedes it and says so.
 - [0002: WebAuthn: `webauthn-rs-core`, pinned, with our own decoder for stored rows](0002-webauthn-webauthn-rs-core.md)
 - [0003: Passkeys on more than one host: a set of relying parties, the RP ID stored per credential](0003-passkeys-on-several-hosts.md)
 - [0004: OpenID Connect relying party: `openidconnect` 4 behind the `oidc` feature](0004-oidc-openidconnect.md)
+- [0005: What a key list shows: authenticator model by AAGUID, attachment and transports in words](0005-credential-metadata.md)
