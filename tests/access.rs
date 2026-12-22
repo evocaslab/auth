@@ -103,6 +103,11 @@ fn explain_is_non_empty_exactly_when_allowed() {
 }
 
 #[test]
+fn cap_is_the_last_and() {
+    laws::cap_is_the_last_and::<AppAction>();
+}
+
+#[test]
 fn run_all_laws_passes() {
     laws::run_all::<AppAction>();
 }
@@ -118,8 +123,8 @@ fn admin_holds_everything_but_is_still_limited_by_session_cap() {
     let rights = dir.rights(&Membership::admin(), 0);
     assert!(rights.is_admin());
     for action in AppAction::ALL {
-        assert!(rights.allows(*action, None));
-        assert!(rights.allows(*action, Some(&dept)));
+        assert!(rights.permits(Cap::full(), *action, None));
+        assert!(rights.permits(Cap::full(), *action, Some(&dept)));
     }
 
     let read_only = Cap::read_only();
@@ -148,7 +153,7 @@ fn explain_names_the_role_group_and_scope() {
         0,
     );
     assert_eq!(
-        rights.explain(AppAction::DocWrite, Some(&dept)),
+        rights.explain(Cap::full(), AppAction::DocWrite, Some(&dept)),
         // Sorted: "dept" before "root".
         vec![
             Path::Role {
@@ -164,13 +169,13 @@ fn explain_names_the_role_group_and_scope() {
         ]
     );
     assert_eq!(
-        rights.explain(AppAction::OrgBilling, None),
+        rights.explain(Cap::full(), AppAction::OrgBilling, None),
         Vec::<Path>::new()
     );
 
     let admin = dir.rights(&Membership::admin(), 0);
     assert_eq!(
-        admin.explain(AppAction::OrgBilling, None),
+        admin.explain(Cap::full(), AppAction::OrgBilling, None),
         vec![Path::Admin]
     );
 }
@@ -212,15 +217,15 @@ fn holders_lists_exactly_the_users_allowed_somewhere_administrators_included() {
     ];
 
     assert_eq!(
-        dir.holders(AppAction::DocWrite, members, 0),
+        dir.holders(Cap::full(), AppAction::DocWrite, members, 0),
         vec!["admin", "direct", "group"]
     );
     assert_eq!(
-        dir.holders(AppAction::OrgBilling, members, 0),
+        dir.holders(Cap::full(), AppAction::OrgBilling, members, 0),
         vec!["admin", "biller"]
     );
     assert_eq!(
-        dir.holders(AppAction::OrgAudit, [("nobody", &nobody)], 0),
+        dir.holders(Cap::full(), AppAction::OrgAudit, [("nobody", &nobody)], 0),
         Vec::<&str>::new()
     );
 }
@@ -246,9 +251,9 @@ fn cycle_in_place_tree_terminates_and_denies() {
         0,
     );
 
-    assert!(rights.allows(AppAction::DocRead, Some(&c)));
-    assert!(!rights.allows(AppAction::DocRead, Some(&a)));
-    assert!(!rights.allows(AppAction::DocRead, Some(&b)));
+    assert!(rights.permits(Cap::full(), AppAction::DocRead, Some(&c)));
+    assert!(!rights.permits(Cap::full(), AppAction::DocRead, Some(&a)));
+    assert!(!rights.permits(Cap::full(), AppAction::DocRead, Some(&b)));
 }
 
 #[test]
@@ -271,17 +276,33 @@ fn delegation_checks_org_and_group_and_unknown_names() {
         },
         0,
     );
-    assert!(dir.may_change_group(&dept_manager, "g-dept"));
-    assert!(!dir.may_change_group(&dept_manager, "g-org"));
-    assert!(!dir.may_change_group(&dept_manager, "missing-group"));
-    assert!(!dir.may_grant_role(&dept_manager, "missing-role"));
-    assert!(!dir.may_grant_assignment(&dept_manager, &Assignment::org("missing-role")));
+    assert!(dir.may_change_group(&dept_manager, Cap::full(), "g-dept"));
+    assert!(!dir.may_change_group(&dept_manager, Cap::full(), "g-org"));
+    assert!(!dir.may_change_group(&dept_manager, Cap::full(), "missing-group"));
+    assert!(!dir.may_grant_role(&dept_manager, Cap::full(), "missing-role"));
+    assert!(!dir.may_grant_assignment(
+        &dept_manager,
+        Cap::full(),
+        &Assignment::org("missing-role")
+    ));
 
     let admin = dir.rights(&Membership::admin(), 0);
-    assert!(dir.may_grant_role(&admin, "org-biller"));
-    assert!(dir.may_change_group(&admin, "g-org"));
-    assert!(may_manage_user(&admin, "alice", &dept_manager, "bob"));
-    assert!(!may_manage_user(&admin, "alice", &admin, "alice"));
+    assert!(dir.may_grant_role(&admin, Cap::full(), "org-biller"));
+    assert!(dir.may_change_group(&admin, Cap::full(), "g-org"));
+    assert!(may_manage_user(
+        &admin,
+        Cap::full(),
+        "alice",
+        &dept_manager,
+        "bob"
+    ));
+    assert!(!may_manage_user(
+        &admin,
+        Cap::full(),
+        "alice",
+        &admin,
+        "alice"
+    ));
 }
 
 #[test]
@@ -302,15 +323,15 @@ fn assignment_expires_exactly_at_until() {
     };
     assert!(
         dir.rights(&direct, 99)
-            .allows(AppAction::DocWrite, Some(&dept))
+            .permits(Cap::full(), AppAction::DocWrite, Some(&dept))
     );
     assert!(
         !dir.rights(&direct, 100)
-            .allows(AppAction::DocWrite, Some(&dept))
+            .permits(Cap::full(), AppAction::DocWrite, Some(&dept))
     );
     assert!(
         !dir.rights(&direct, 101)
-            .allows(AppAction::DocWrite, Some(&dept))
+            .permits(Cap::full(), AppAction::DocWrite, Some(&dept))
     );
 
     let grouped = Membership {
@@ -320,11 +341,11 @@ fn assignment_expires_exactly_at_until() {
     };
     assert!(
         dir.rights(&grouped, 199)
-            .allows(AppAction::DocRead, Some(&dept))
+            .permits(Cap::full(), AppAction::DocRead, Some(&dept))
     );
     assert!(
         !dir.rights(&grouped, 200)
-            .allows(AppAction::DocRead, Some(&dept))
+            .permits(Cap::full(), AppAction::DocRead, Some(&dept))
     );
 
     let forever = Membership {
@@ -334,7 +355,7 @@ fn assignment_expires_exactly_at_until() {
     };
     assert!(
         dir.rights(&forever, i64::MAX)
-            .allows(AppAction::DocRead, Some(&dept))
+            .permits(Cap::full(), AppAction::DocRead, Some(&dept))
     );
     assert!(dir.rights(&Membership::admin(), i64::MAX).is_admin());
 }
@@ -354,8 +375,8 @@ fn a_copied_role_does_not_change_when_the_template_changes() {
         groups: Vec::new(),
     };
     let rights = dir.rights(&member, 0);
-    assert!(rights.allows(AppAction::DocWrite, None));
-    assert!(!rights.allows(AppAction::OrgBilling, None));
+    assert!(rights.permits(Cap::full(), AppAction::DocWrite, None));
+    assert!(!rights.permits(Cap::full(), AppAction::OrgBilling, None));
 }
 
 #[test]
@@ -368,17 +389,26 @@ fn a_copied_role_takes_a_new_template_version_only_when_copied_again() {
         ..Membership::default()
     };
     let before = dir.rights(&member, 0);
-    assert!(before.allows(AppAction::DocWrite, None));
+    assert!(before.permits(Cap::full(), AppAction::DocWrite, None));
 
     template.actions = vec!["org.billing".to_owned()];
     template.name = "billing".to_owned();
     assert_eq!(dir.rights(&member, 0), before);
-    assert!(!dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
+    assert!(
+        !dir.rights(&member, 0)
+            .permits(Cap::full(), AppAction::OrgBilling, None)
+    );
 
     // Copying again is the explicit way to take the new version.
     dir.copy_template(&template, "editor");
-    assert!(dir.rights(&member, 0).allows(AppAction::OrgBilling, None));
-    assert!(!dir.rights(&member, 0).allows(AppAction::DocWrite, None));
+    assert!(
+        dir.rights(&member, 0)
+            .permits(Cap::full(), AppAction::OrgBilling, None)
+    );
+    assert!(
+        !dir.rights(&member, 0)
+            .permits(Cap::full(), AppAction::DocWrite, None)
+    );
 }
 
 #[test]
@@ -393,6 +423,6 @@ fn a_template_with_unknown_names_grants_nothing_for_them() {
         },
         0,
     );
-    assert!(rights.allows(AppAction::DocRead, None));
-    assert!(!rights.allows(AppAction::DocWrite, None));
+    assert!(rights.permits(Cap::full(), AppAction::DocRead, None));
+    assert!(!rights.permits(Cap::full(), AppAction::DocWrite, None));
 }

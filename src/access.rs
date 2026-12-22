@@ -9,6 +9,10 @@
 //! Only actions with [`Action::has_place`] returning `true` can be granted at [`Scope::Place`];
 //! organisation-wide actions require [`Scope::Org`] or [`Membership::admin`].
 //!
+//! The session [`Cap`] is the last AND of every check: each public answer (`permits`,
+//! `permits_anywhere`, `explain`, `holders`, the delegation checks) takes a `Cap`, and the uncapped
+//! grant test is private, so no path, an administrator's included, skips it.
+//!
 //! # Example
 //!
 //! ```
@@ -68,7 +72,7 @@
 //!     groups: Vec::new(),
 //! };
 //! let rights = dir.rights(&membership, 0);
-//! assert!(rights.allows(AppAction::DocWrite, Some(&dept)));
+//! assert!(rights.permits(Cap::full(), AppAction::DocWrite, Some(&dept)));
 //! assert!(!rights.permits(Cap::read_only(), AppAction::DocWrite, Some(&dept)));
 //! ```
 
@@ -391,60 +395,71 @@ impl<A: Action> Directory<A> {
         }
     }
 
-    /// The users in `members` who may perform `action` at some place or organisation-wide,
-    /// administrators included, in the order given. The directory holds no users: the app passes
-    /// each user's identifier with the [`Membership`] it loaded; `now` is Unix seconds, as in
+    /// The users in `members` who may perform `action` at some place or organisation-wide under
+    /// `cap`, administrators included, in the order given. Pass [`Cap::full`] to list who holds
+    /// the right whatever session they use. The directory holds no users: the app passes each
+    /// user's identifier with the [`Membership`] it loaded; `now` is Unix seconds, as in
     /// [`Directory::rights`].
     #[must_use]
-    pub fn holders<'a, U, I>(&self, action: A, members: I, now: i64) -> Vec<U>
+    pub fn holders<'a, U, I>(&self, cap: Cap, action: A, members: I, now: i64) -> Vec<U>
     where
         I: IntoIterator<Item = (U, &'a Membership)>,
     {
         members
             .into_iter()
-            .filter(|(_, membership)| self.rights(membership, now).allows_anywhere(action))
+            .filter(|(_, membership)| self.rights(membership, now).permits_anywhere(cap, action))
             .map(|(user, _)| user)
             .collect()
     }
 
-    /// Whether `caller` holds every action in `role` across the whole organisation and may grant
-    /// it at [`Scope::Org`]. Returns `false` if `role` is unknown.
+    /// Whether `caller`, in a session limited by `cap`, holds every action in `role` across the
+    /// whole organisation and may grant it at [`Scope::Org`]. Returns `false` if `role` is unknown.
     #[must_use]
-    pub fn may_grant_role(&self, caller: &Rights<A>, role: &str) -> bool {
+    pub fn may_grant_role(&self, caller: &Rights<A>, cap: Cap, role: &str) -> bool {
         let Some(actions) = self.roles.get(role) else {
             return false;
         };
-        actions.iter().all(|action| caller.allows(*action, None))
+        actions
+            .iter()
+            .all(|action| caller.permits(cap, *action, None))
     }
 
-    /// Whether `caller` holds every action that `assignment` grants in its [`Scope`]. Returns
-    /// `false` if the assignment's role is unknown.
+    /// Whether `caller`, in a session limited by `cap`, holds every action that `assignment`
+    /// grants in its [`Scope`]. Returns `false` if the assignment's role is unknown.
     #[must_use]
-    pub fn may_grant_assignment(&self, caller: &Rights<A>, assignment: &Assignment) -> bool {
+    pub fn may_grant_assignment(
+        &self,
+        caller: &Rights<A>,
+        cap: Cap,
+        assignment: &Assignment,
+    ) -> bool {
         let Some(actions) = self.roles.get(&assignment.role) else {
             return false;
         };
         match &assignment.scope {
-            Scope::Org => actions.iter().all(|action| caller.allows(*action, None)),
+            Scope::Org => actions
+                .iter()
+                .all(|action| caller.permits(cap, *action, None)),
             Scope::Place(place) => actions.iter().all(|action| {
                 if action.has_place() {
-                    caller.allows(*action, Some(place))
+                    caller.permits(cap, *action, Some(place))
                 } else {
-                    caller.allows(*action, None)
+                    caller.permits(cap, *action, None)
                 }
             }),
         }
     }
 
-    /// Whether `caller` holds every assignment in `group`. Returns `false` if `group` is unknown.
+    /// Whether `caller`, in a session limited by `cap`, holds every assignment in `group`.
+    /// Returns `false` if `group` is unknown.
     #[must_use]
-    pub fn may_change_group(&self, caller: &Rights<A>, group: &str) -> bool {
+    pub fn may_change_group(&self, caller: &Rights<A>, cap: Cap, group: &str) -> bool {
         let Some(assignments) = self.groups.get(group) else {
             return false;
         };
         assignments
             .iter()
-            .all(|assignment| self.may_grant_assignment(caller, assignment))
+            .all(|assignment| self.may_grant_assignment(caller, cap, assignment))
     }
 }
 
@@ -468,9 +483,9 @@ impl<A: Action> Rights<A> {
         self.admin
     }
 
-    /// Whether the user may perform `action` at `place` (`None` for an organisation-wide check).
-    #[must_use]
-    pub fn allows(&self, action: A, place: Option<&Place>) -> bool {
+    /// What the user's grants allow, before any session [`Cap`]. Private on purpose: every
+    /// public answer goes through the cap, the last AND of every access check.
+    fn allows(&self, action: A, place: Option<&Place>) -> bool {
         if self.admin || self.org_actions.contains(&action) {
             return true;
         }
@@ -504,9 +519,9 @@ impl<A: Action> Rights<A> {
         chain
     }
 
-    /// Whether the user may perform `action` organisation-wide or at some place.
-    #[must_use]
-    pub fn allows_anywhere(&self, action: A) -> bool {
+    /// Whether the user's grants allow `action` organisation-wide or at some place, before any
+    /// session [`Cap`].
+    fn allows_anywhere(&self, action: A) -> bool {
         self.admin
             || self.org_actions.contains(&action)
             || (action.has_place()
@@ -516,10 +531,21 @@ impl<A: Action> Rights<A> {
                     .any(|actions| actions.contains(&action)))
     }
 
-    /// Every [`Path`] by which the user may perform `action` at `place` (`None` for an
-    /// organisation-wide check), sorted. Empty exactly when [`Rights::allows`] is `false`.
+    /// Whether the user may perform `action` organisation-wide or at some place under a session
+    /// [`Cap`]. Administrators are limited by `cap` like everyone else.
     #[must_use]
-    pub fn explain(&self, action: A, place: Option<&Place>) -> Vec<Path> {
+    pub fn permits_anywhere(&self, cap: Cap, action: A) -> bool {
+        cap.permits(self.allows_anywhere(action), action.class())
+    }
+
+    /// Every [`Path`] by which the user may perform `action` at `place` (`None` for an
+    /// organisation-wide check) under a session [`Cap`], sorted. Empty exactly when
+    /// [`Rights::permits`] is `false`: a cap that refuses the action's class leaves no path.
+    #[must_use]
+    pub fn explain(&self, cap: Cap, action: A, place: Option<&Place>) -> Vec<Path> {
+        if !cap.allows(action.class()) {
+            return Vec::new();
+        }
         if self.admin {
             return vec![Path::Admin];
         }
@@ -547,24 +573,29 @@ impl<A: Action> Rights<A> {
         paths
     }
 
-    /// Whether the user may perform `action` at `place` under a session [`Cap`]. Administrators
-    /// are limited by `cap` like everyone else.
+    /// Whether the user may perform `action` at `place` (`None` for an organisation-wide check)
+    /// under a session [`Cap`]. The cap is the last AND of every grant path; administrators are
+    /// limited by it like everyone else. This and the other public checks are the only answers:
+    /// the uncapped grant test is private.
     #[must_use]
     pub fn permits(&self, cap: Cap, action: A, place: Option<&Place>) -> bool {
         cap.permits(self.allows(action, place), action.class())
     }
 }
 
-/// Whether `caller` may manage `target`'s account (never oneself, never an admin unless `caller`
-/// is an admin, and never a user who holds any right `caller` does not hold).
+/// Whether `caller`, in a session limited by `cap`, may manage `target`'s account (never oneself,
+/// never an admin unless `caller` is an admin, and never a user who holds any right `caller`
+/// does not hold). Managing an account is [`Class::Manage`] work: a cap that refuses that class
+/// refuses it, an administrator's session included.
 #[must_use]
 pub fn may_manage_user<A: Action>(
     caller: &Rights<A>,
+    cap: Cap,
     caller_id: &str,
     target: &Rights<A>,
     target_id: &str,
 ) -> bool {
-    if caller_id == target_id {
+    if caller_id == target_id || !cap.allows(Class::Manage) {
         return false;
     }
     if target.is_admin() {
@@ -576,18 +607,19 @@ pub fn may_manage_user<A: Action>(
     let org_ok = target
         .org_actions
         .iter()
-        .all(|action| caller.allows(*action, None));
+        .all(|action| caller.permits(cap, *action, None));
     let place_ok = target.place_actions.iter().all(|(place, actions)| {
         actions
             .iter()
-            .all(|action| caller.allows(*action, Some(place)))
+            .all(|action| caller.permits(cap, *action, Some(place)))
     });
     org_ok && place_ok
 }
 
 /// Law test kit for an app to run against its own [`Action`] catalogue.
 pub mod laws {
-    use super::{Action, Assignment, Directory, Membership, Place, may_manage_user};
+    use super::{Action, Assignment, Directory, Membership, Place, Rights, may_manage_user};
+    use crate::session_cap::{Cap, Class};
 
     fn fixture_tree<A: Action>() -> (Directory<A>, Place, Place, Place, Place) {
         let root = Place::new("law-root");
@@ -617,14 +649,16 @@ pub mod laws {
         expiry_never_adds_a_right_as_time_moves::<A>();
         delegation_never_exceeds_the_caller::<A>();
         explain_is_non_empty_exactly_when_allowed::<A>();
+        cap_is_the_last_and::<A>();
     }
 
-    /// Law: [`super::Rights::explain`] is non-empty exactly when [`super::Rights::allows`] is
-    /// `true`, for an administrator, direct, group, org and place grants alike.
+    /// Law: [`super::Rights::explain`] is non-empty exactly when [`super::Rights::permits`] is
+    /// `true` (under [`Cap::full`]), for an administrator, direct, group, org and place grants
+    /// alike.
     ///
     /// # Panics
     ///
-    /// Panics if `explain` and `allows` disagree for any action and place.
+    /// Panics if `explain` and the grants disagree for any action and place.
     pub fn explain_is_non_empty_exactly_when_allowed<A: Action>() {
         let (mut dir, root, dept_a, team_a, dept_b) = fixture_tree::<A>();
         let mid = A::ALL.len() / 2;
@@ -658,11 +692,113 @@ pub mod laws {
                     Some(&dept_b),
                 ] {
                     assert_eq!(
-                        !rights.explain(*action, place).is_empty(),
+                        !rights.explain(Cap::full(), *action, place).is_empty(),
                         rights.allows(*action, place),
                         "explain and allows disagree for {:?} at {place:?}",
                         action.name()
                     );
+                }
+            }
+        }
+    }
+
+    /// Law: the session [`Cap`] is the last AND of every check. For every cap and for direct,
+    /// group, org, scoped and administrator grants, nothing the cap refuses is allowed by
+    /// `permits`, `permits_anywhere`, `explain`, `holders` or the delegation checks, and what the
+    /// cap allows is exactly what the grants allow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any public check allows an action whose class the cap refuses, or refuses one
+    /// that both the grants and the cap allow.
+    pub fn cap_is_the_last_and<A: Action>() {
+        let (mut dir, root, dept_a, team_a, dept_b) = fixture_tree::<A>();
+        let mid = A::ALL.len() / 2;
+        let (first, second) = A::ALL.split_at(mid);
+        dir.define_role("r1", first.iter().map(|a| a.name()));
+        dir.define_role("r2", second.iter().map(|a| a.name()));
+        dir.define_role("all", A::ALL.iter().map(|a| a.name()));
+        dir.define_group("g1", [Assignment::at("r2", dept_b.clone())]);
+
+        let memberships = [
+            Membership::empty(),
+            Membership::admin(),
+            Membership {
+                admin: false,
+                assignments: vec![Assignment::at("r1", dept_a.clone())],
+                groups: Vec::new(),
+            },
+            Membership {
+                admin: false,
+                assignments: Vec::new(),
+                groups: vec!["g1".to_owned()],
+            },
+            Membership {
+                admin: false,
+                assignments: vec![Assignment::org("all")],
+                groups: Vec::new(),
+            },
+        ];
+        let places = [
+            None,
+            Some(&root),
+            Some(&dept_a),
+            Some(&team_a),
+            Some(&dept_b),
+        ];
+        for mask in 0_u8..(1 << Class::ALL.len()) {
+            let cap = Cap::of(
+                Class::ALL
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| mask & (1 << index) != 0)
+                    .map(|(_, class)| *class),
+            );
+            for membership in &memberships {
+                let rights = dir.rights(membership, 0);
+                for action in A::ALL {
+                    let class_ok = cap.allows(action.class());
+                    for place in places {
+                        let capped = rights.permits(cap, *action, place);
+                        assert_eq!(
+                            capped,
+                            rights.allows(*action, place) && class_ok,
+                            "permits is not grants AND cap for {:?} at {place:?}",
+                            action.name()
+                        );
+                        assert_eq!(
+                            !rights.explain(cap, *action, place).is_empty(),
+                            capped,
+                            "explain ignores the cap for {:?} at {place:?}",
+                            action.name()
+                        );
+                    }
+                    let anywhere = rights.permits_anywhere(cap, *action);
+                    assert_eq!(anywhere, rights.allows_anywhere(*action) && class_ok);
+                    assert_eq!(
+                        dir.holders(cap, *action, [(0_u8, membership)], 0),
+                        if anywhere { vec![0_u8] } else { Vec::new() },
+                        "holders ignores the cap for {:?}",
+                        action.name()
+                    );
+                }
+                if !cap.allows(Class::Manage) {
+                    let target = dir.rights(&Membership::empty(), 0);
+                    assert!(!may_manage_user(&rights, cap, "a", &target, "b"));
+                }
+                for action in A::ALL {
+                    if !cap.allows(action.class()) {
+                        assert!(
+                            !dir.may_grant_role(&rights, cap, "all"),
+                            "may_grant_role ignores the cap for {:?}",
+                            action.name()
+                        );
+                        assert!(
+                            !dir.may_grant_assignment(&rights, cap, &Assignment::org("all")),
+                            "may_grant_assignment ignores the cap for {:?}",
+                            action.name()
+                        );
+                    }
                 }
             }
         }
@@ -1038,17 +1174,33 @@ pub mod laws {
 
         // Cannot grant into parent, sibling, or org scope.
         if !placed.is_empty() {
-            assert!(dir.may_grant_assignment(&caller, &Assignment::at("placed", dept_a.clone())));
-            assert!(dir.may_grant_assignment(&caller, &Assignment::at("placed", team_a.clone())));
-            assert!(!dir.may_grant_assignment(&caller, &Assignment::at("placed", root.clone())));
-            assert!(!dir.may_grant_assignment(&caller, &Assignment::at("placed", dept_b.clone())));
-            assert!(!dir.may_grant_assignment(&caller, &Assignment::org("placed")));
-            assert!(!dir.may_change_group(&caller, "g-root"));
+            assert!(dir.may_grant_assignment(
+                &caller,
+                Cap::full(),
+                &Assignment::at("placed", dept_a.clone())
+            ));
+            assert!(dir.may_grant_assignment(
+                &caller,
+                Cap::full(),
+                &Assignment::at("placed", team_a.clone())
+            ));
+            assert!(!dir.may_grant_assignment(
+                &caller,
+                Cap::full(),
+                &Assignment::at("placed", root.clone())
+            ));
+            assert!(!dir.may_grant_assignment(
+                &caller,
+                Cap::full(),
+                &Assignment::at("placed", dept_b.clone())
+            ));
+            assert!(!dir.may_grant_assignment(&caller, Cap::full(), &Assignment::org("placed")));
+            assert!(!dir.may_change_group(&caller, Cap::full(), "g-root"));
         }
 
         // If any action is org-only or outside caller's subset, caller cannot grant `"all"` at org.
         if !A::ALL.is_empty() {
-            assert!(!dir.may_grant_role(&caller, "all"));
+            assert!(!dir.may_grant_role(&caller, Cap::full(), "all"));
         }
 
         // If there are at least two placed actions, holding one does not allow granting the other.
@@ -1065,12 +1217,19 @@ pub mod laws {
             );
             assert!(!dir.may_grant_assignment(
                 &narrow_caller,
+                Cap::full(),
                 &Assignment::at("second-only", dept_a.clone())
             ));
         }
 
+        manage_user_checks(&dir, &caller, team_a);
+    }
+
+    /// The `may_manage_user` half of [`delegation_never_exceeds_the_caller`].
+    fn manage_user_checks<A: Action>(dir: &Directory<A>, caller: &Rights<A>, team_a: Place) {
+        let full = Cap::full();
         // Never manage oneself; never manage a user with wider rights or an admin.
-        assert!(!may_manage_user(&caller, "alice", &caller, "alice"));
+        assert!(!may_manage_user(caller, full, "alice", caller, "alice"));
 
         let wider_target = dir.rights(
             &Membership {
@@ -1081,10 +1240,22 @@ pub mod laws {
             0,
         );
         if !A::ALL.is_empty() {
-            assert!(!may_manage_user(&caller, "alice", &wider_target, "bob"));
+            assert!(!may_manage_user(
+                caller,
+                full,
+                "alice",
+                &wider_target,
+                "bob"
+            ));
         }
         let admin_target = dir.rights(&Membership::admin(), 0);
-        assert!(!may_manage_user(&caller, "alice", &admin_target, "carol"));
+        assert!(!may_manage_user(
+            caller,
+            full,
+            "alice",
+            &admin_target,
+            "carol"
+        ));
 
         // Can manage a user whose rights are a subset inside caller's scope.
         let sub_target = dir.rights(
@@ -1095,6 +1266,6 @@ pub mod laws {
             },
             0,
         );
-        assert!(may_manage_user(&caller, "alice", &sub_target, "dave"));
+        assert!(may_manage_user(caller, full, "alice", &sub_target, "dave"));
     }
 }
