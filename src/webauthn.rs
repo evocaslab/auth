@@ -918,7 +918,7 @@ impl RelyingParty {
     /// **The app must authorize this.** It adds a sign-in factor and takes no
     /// [`crate::step_up::Grant`]: on a signed-in session ask for a fresh one before starting and
     /// finishing, else a stolen session enrols the thief's key. The one exception is the first factor
-    /// of a forced enrolment ([`crate::second_factor::may_change_factors`]).
+    /// of a forced enrolment ([`crate::sign_in::may_change_factors`]).
     ///
     /// # Errors
     ///
