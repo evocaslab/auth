@@ -223,6 +223,34 @@ pub enum Path {
     },
 }
 
+/// A named set of action names an app ships as a starting point for a tenant's roles.
+///
+/// A template is data, not a role: [`Directory::copy_template`] copies its actions into the
+/// directory under a role name, and the copy never follows later edits of the template. Unknown
+/// names are kept as text and grant nothing once copied, like any stored role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    /// The template's own name (for example `"editor"`); a copied role may use another name.
+    pub name: String,
+    /// Stored action names, as in [`Directory::define_role`].
+    pub actions: Vec<String>,
+}
+
+impl Template {
+    /// A template from a name and stored action names.
+    #[must_use]
+    pub fn new<I, S>(name: impl Into<String>, actions: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            name: name.into(),
+            actions: actions.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// A tenant's place tree, roles, and groups, generic over the app's [`Action`] catalogue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Directory<A: Action> {
@@ -265,6 +293,12 @@ impl<A: Action> Directory<A> {
             .filter_map(|name| A::parse(name.as_ref()))
             .collect();
         self.roles.insert(role.into(), parsed);
+    }
+
+    /// Copy a [`Template`] into this directory as the role `role`. The role holds the template's
+    /// actions as of now; changing the template afterwards does not change the role.
+    pub fn copy_template(&mut self, template: &Template, role: impl Into<String>) {
+        self.define_role(role, &template.actions);
     }
 
     /// Define or replace a group from its [`Assignment`]s.
