@@ -10,6 +10,10 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Added
 
+- `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
+  driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
+  `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
+  `begin` supersedes the first.
 - `access`: role templates. `Template { name, actions }` and `Directory::copy_template(&template, role)` copy a
   template's action names into a tenant's role; the copy does not follow later changes of the template.
 - `secret::SecretRing` (one active master key, old read-only keys chosen by the stored key id, `encrypt`, `decrypt`,

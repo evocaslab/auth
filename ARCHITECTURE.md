@@ -112,6 +112,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/admin_reset.rs` | admin reset 2FA: step-up required, factors deleted, enrolment forced, audit and alert |
 | `tests/key_ring.rs` | key ring: file format and mode, never replaced, redacted `Debug`, wrap and value round trip, and a stored value made before the move |
 | `tests/testkit.rs` | feature `testkit`: an app on the engine passes, the same app with one hole at a time does not |
+| `tests/testkit_replace.rs` | feature `testkit`: the TOTP replacement suite (`testkit::replace`) passes a correct app and catches each broken one |
 | `tests/login_flow.rs` | password, policy decision, TOTP or recovery code, end to end |
 | `tests/properties.rs` | parsers of client text never panic and round-trip |
 | `tests/second_factor_model.rs` | operation-sequence model of the policy; pins the state diagram |
