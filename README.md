@@ -176,9 +176,9 @@ Dependabot watch the repo.
 ## Develop
 
 ```bash
-just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-semver-checks via `cargo install --locked`)
+just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-shear, cargo-semver-checks via `cargo install --locked`)
 just q-fast      # edit loop
-just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
+just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, cargo-shear, script checks
 just release X.Y.Z        # maintainers: on a clean main with a green gate, tag vX.Y.Z (add `push` to push it)
 ```
 
@@ -210,6 +210,7 @@ Generated from `needs.yaml` (`needs render`).
 | `prek` (tool) | develop, ci | required | runs the gate hooks (.pre-commit-config.yaml) |
 | `cargo` (tool) | develop, test, ci, release | required | builds, lints and tests the crate |
 | `cargo-deny` (tool) | develop, ci | required | the gate checks advisories, licenses and sources (cargo deny check) |
+| `cargo-shear` (tool) | develop, ci | required | the gate fails on an unused dependency (cargo shear) |
 | `cargo-nextest` (tool) | develop, test, ci | required | runs the Rust tests and prints the slowest (.config/nextest.toml) |
 | `cargo-semver-checks` (tool) | develop, release | optional | catches an accidental API break against the last tag |
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
