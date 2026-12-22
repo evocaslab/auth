@@ -64,7 +64,7 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol, UseOtherAddress}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`; `Client` (`from_ip`, `from_trusted_header`) names the requester, `Typed::known_device` passes the account-wide failure ceiling. In memory, one server process |
 | `session` | when a signed-in session ends: `Policy::new(idle_timeout, lifetime)` (no default), `check(&Times { created_at, last_seen }, now)` -> `Status::{Live { expires_at }, Expired(Expiry::{Idle, Lifetime})}`, `cutoffs(now)` -> bounds to delete expired rows. Stores nothing |
 | `session_cap` | a session that holds less than its user: `Cap::{full, read_only, of}` over `Class::{Read, SensitiveRead, Write, Manage}`, `narrow` (never widens), `permits(granted, class)` and `limit(rights, class_of)` (rights ∩ cap, administrators included), `to_column` / `from_column` (`v1:class:read`; full is `NULL`; unknown text refused). Stores nothing |
-| `access` | feature `access`: pure access evaluator generic over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`), delegation checks (`may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`), explain-why (`Rights::explain`, `Directory::holders`), and `access::laws` test kit |
+| `access` | feature `access`: pure access evaluator generic over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`), delegation checks (`may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`), every check takes the session `Cap` as its last AND (`Rights::permits`, `permits_anywhere`), explain-why (`Rights::explain`, `Directory::holders`), and `access::laws` test kit |
 | `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
 | `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |
@@ -176,9 +176,9 @@ Dependabot watch the repo.
 ## Develop
 
 ```bash
-just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-semver-checks via `cargo install --locked`)
+just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-shear, cargo-semver-checks via `cargo install --locked`)
 just q-fast      # edit loop
-just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
+just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, cargo-shear, script checks
 just release X.Y.Z        # maintainers: on a clean main with a green gate, tag vX.Y.Z (add `push` to push it)
 ```
 
@@ -210,6 +210,7 @@ Generated from `needs.yaml` (`needs render`).
 | `prek` (tool) | develop, ci | required | runs the gate hooks (.pre-commit-config.yaml) |
 | `cargo` (tool) | develop, test, ci, release | required | builds, lints and tests the crate |
 | `cargo-deny` (tool) | develop, ci | required | the gate checks advisories, licenses and sources (cargo deny check) |
+| `cargo-shear` (tool) | develop, ci | required | the gate fails on an unused dependency (cargo shear) |
 | `cargo-nextest` (tool) | develop, test, ci | required | runs the Rust tests and prints the slowest (.config/nextest.toml) |
 | `cargo-semver-checks` (tool) | develop, release | optional | catches an accidental API break against the last tag |
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |
