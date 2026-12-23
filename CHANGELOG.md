@@ -8,6 +8,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
+### Fixed
+
+- `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
+  key file loaded instead of being refused. Valid keys are unchanged.
+
 ### Added
 
 - `webauthn`: what a key is, for the app's key list. `Credential::aaguid` (`Aaguid`, captured at registration),
