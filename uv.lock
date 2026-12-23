@@ -10,7 +10,6 @@ exclude-newer-span = "P7D"
 dev = [
     { name = "basedpyright", specifier = ">=1.37.4" },
     { name = "prek", specifier = ">=0.6.0" },
-    { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },

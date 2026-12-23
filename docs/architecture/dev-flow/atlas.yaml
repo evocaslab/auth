@@ -2,6 +2,7 @@
 # Hand-written; the generator that reads hooks, workflows and recipes is B-261206-dev-flow-atlas-diagram-dast-changelog.
 # Checked again on 2026-12-21 (scan.yml is skipped until OMMASCAN_CI is set, then fails if the scanner is missing;
 # no tier or step changed).
+# Checked again on 2026-12-23 (the `backlog` file hook went with the copied scripts; T0 did not name it).
 format: atlas/0
 workspace: dev-flow
 title: "auth dev flow: tiers, nightly run and release gate"
