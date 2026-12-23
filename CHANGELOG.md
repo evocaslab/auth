@@ -8,8 +8,30 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
+### Fixed
+
+- `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
+  key file loaded instead of being refused. Valid keys are unchanged.
+
 ### Added
 
+- `webauthn`: what a key is, for the app's key list. `Credential::aaguid` (`Aaguid`, captured at registration),
+  `Credential::model_name()` from a bundled list (two YubiKey entries, MPL-2.0 data from `kanidm/webauthn-rs`; other
+  models have no name), `Credential::attachment()` (`Attachment`) and `Credential::transport_hints()` (`Transport`)
+  with plain-words `Display`. No accept or reject rule changes. See decision 0005.
+  Breaking: `Credential` has the new field `aaguid`. __Migration__: add a nullable 16-byte column once
+  (`ALTER TABLE credential ADD COLUMN aaguid BYTEA;`, `SQLite` `BLOB`; no backfill), write it in `insert`, read it
+  with `Aaguid::from_bytes`.
+- `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
+  driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
+  `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
+  `begin` supersedes the first.
+- `access`: role templates. `Template { name, actions }` and `Directory::copy_template(&template, role)` copy a
+  template's action names into a tenant's role; the copy does not follow later changes of the template.
+- `secret::SecretRing` (one active master key, old read-only keys chosen by the stored key id, `encrypt`, `decrypt`,
+  `reencrypt` -> `Option<Stored>`), `secret::Stored` and `Error::UnknownKey`; a key-backup rule in the `SecretRing`
+  docs. New module `admin_reset`: the "admin reset 2FA" contract (`Factors`, `Audit`, `Notifier`, `reset`), which needs a
+  fresh step-up, deletes all factors, forces enrolment, audits and requests an alert mail.
 - `access`: time-bound assignments. `Assignment::until(unix_seconds)` and `Assignment::is_active(now)`;
   `Directory::rights(membership, now)` ignores an assignment (direct or through a group) at or after its `until`
   (`[start, until)`; the crate reads no clock). New law `expiry_never_adds_a_right_as_time_moves` in
@@ -44,6 +66,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Changed
 
+- Breaking: `access`: the session `Cap` is the last AND of every check, structurally. `Rights::allows` and
+  `Rights::allows_anywhere` are no longer public; use `Rights::permits(cap, action, place)` and the new
+  `Rights::permits_anywhere(cap, action)`. `Rights::explain`, `Directory::holders`, `may_grant_role`,
+  `may_grant_assignment`, `may_change_group` and `may_manage_user` take a `Cap` (after the rights / before the action;
+  `may_manage_user` also refuses when the cap refuses `Class::Manage`), administrators included. New law
+  `access::laws::cap_is_the_last_and` in `run_all`. __Migration__: pass the session's cap to each call; `Cap::full()`
+  keeps the old uncapped answer where an app means "whatever the session".
 - Breaking: raise MSRV to Rust 1.99.1 (matches `rust-toolchain.toml`). __Migration__: Rust 1.99.1 or newer (was 1.89).
 - Breaking: `oidc::Provider::new` takes `oidc::Metadata`, and refuses a callback without `iss` (RFC 9207) when the
   provider's metadata says it sends it. __Migration__: use `oidc::Metadata::discover` in place of
@@ -100,6 +129,24 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 - `throttle::Throttle::check` recorded refused attempts, so `Retry-After` was too early and a client that waited as
   told was refused again. Only allowed attempts are recorded; the answer is exact. `Throttle::clear` documents the key
   rule (clear the client-plus-identity key, never a client-only key).
+- `throttle::PendingStore::reserve` counts an attempt in one step before the code is checked. `peek`, verify, `fail`
+  let parallel requests guess past the budget: use `reserve`, then `take` on a right code. `peek` now answers `None`
+  once the attempts are used up.
+- `throttle::Throttle` holds at most 100 000 keys (`Throttle::with_max_keys`); when full it drops the keys with the
+  fewest attempts first.
+- `webauthn::MemoryStore` drops expired ceremonies and holds at most 10 000; `CeremonyStore` says an implementation
+  must bound its size.
+- `webauthn`: a signature counter that did not grow is `Error::CounterRegression` from `finish_authentication` too.
+  __Migration__: code that matched `Error::WebAuthn` for every refused assertion also handles the new variant.
+- `webauthn::RelyingParty::with_origins` refuses an `http` origin unless its host is loopback (`localhost`,
+  `*.localhost`, `127.0.0.0/8`, `[::1]`). __Migration__: serve any other origin over `https`.
+- `password::Hasher` neither hashes nor verifies a password over `MAX_PASSWORD_LEN` (256) characters.
+  __Migration__: an app that stored hashes of longer passwords without `Policy::check` has those users reset.
+- `password::Policy::check` no longer says "at least 12 characters" for another minimum, and calls a listed password
+  "too common" instead of "on the list of leaked passwords".
+- `totp::Secret::check` refuses a code mixed with other characters; only whitespace and dashes are ignored.
+- Documented on the calls that need it: adding or removing a factor needs a fresh step-up, and
+  `finish_passwordless` returns before the app's lock and active checks.
 
 ## [0.12.0] - 2026-12-14
 

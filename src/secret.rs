@@ -88,7 +88,8 @@ impl Key {
     pub fn from_hex(text: &str) -> Result<Self> {
         let text = text.trim();
         let bad = || Error::Key("expected 64 hex characters (a 32-byte key)".to_owned());
-        if text.len() != KEY_LEN * 2 || !text.is_ascii() {
+        // `from_str_radix` alone would take `+f` for `0f`, so a damaged key file would load.
+        if text.len() != KEY_LEN * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(bad());
         }
         let mut bytes = [0_u8; KEY_LEN];
@@ -180,6 +181,115 @@ impl Key {
     /// [`Error::Decrypt`] when the data is too short or tampered, or was made with another key, label or `aad`.
     pub fn decrypt(&self, label: &str, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
         decrypt_with(self.subkey(label).as_bytes(), sealed, aad)
+    }
+}
+
+/// A value sealed by a [`SecretRing`]: store both parts in the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    /// [`Key::id`] of the key that sealed the value; hand it back to [`SecretRing::decrypt`].
+    pub key_id: String,
+    /// `nonce || ciphertext || tag`, as [`Key::encrypt`] returns it.
+    pub sealed: Vec<u8>,
+}
+
+/// The master keys of one app: one active key that encrypts, and old keys that only decrypt, chosen by the key id
+/// stored beside each value ([`Stored::key_id`]). A key lost without a copy makes every value sealed under it
+/// unreadable, so a stored TOTP seed or recovery digest needs its key kept (see "Keeping the key" below).
+///
+/// Rotate in three steps: add a new key as the active one and keep the old key in `old`; run
+/// [`SecretRing::reencrypt`] over every stored value (a background job, or the next sign-in of its user); drop the
+/// old key once nothing is stored under its id. `Debug` shows the key ids only.
+///
+/// # Keeping the key
+///
+/// Keep the keys apart from the database backups, in a password manager or in the encrypted HQ backup, so a stolen
+/// database backup alone gives no secret and a restored database still finds its key. Test a restore with the
+/// backed-up key before a rotation retires an old one. A lost key cannot be rebuilt: the affected users enrol their
+/// factors again through [`crate::admin_reset`].
+#[derive(Clone)]
+pub struct SecretRing {
+    active: Key,
+    old: Vec<Key>,
+}
+
+impl std::fmt::Debug for SecretRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretRing")
+            .field("active", &self.active.id())
+            .field("old", &self.old.iter().map(Key::id).collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SecretRing {
+    /// A ring with the `active` key and the `old` keys that still open stored values.
+    ///
+    /// # Errors
+    /// [`Error::Key`] when a key appears twice (one id), which would hide which one made a value.
+    pub fn new(active: Key, old: Vec<Key>) -> Result<Self> {
+        for (i, key) in old.iter().enumerate() {
+            if key.id == active.id || old[..i].iter().any(|k| k.id == key.id) {
+                return Err(Error::Key(format!("key {} is listed twice", key.id)));
+            }
+        }
+        Ok(Self { active, old })
+    }
+
+    /// The key that encrypts.
+    #[must_use]
+    pub const fn active(&self) -> &Key {
+        &self.active
+    }
+
+    /// Encrypt under the active key (see [`Key::encrypt`]); store the whole [`Stored`].
+    ///
+    /// # Panics
+    /// Never for a secret: the cipher fails only on input near its 256 GiB limit.
+    #[must_use]
+    pub fn encrypt(&self, label: &str, plaintext: &[u8], aad: &[u8]) -> Stored {
+        Stored {
+            key_id: self.active.id.clone(),
+            sealed: self.active.encrypt(label, plaintext, aad),
+        }
+    }
+
+    /// Decrypt a value with the key named by `key_id`, active or old.
+    ///
+    /// # Errors
+    /// [`Error::UnknownKey`] when no key of the ring has this id; [`Error::Decrypt`] when the value is too short or
+    /// tampered, or was made with another label or `aad`.
+    pub fn decrypt(&self, key_id: &str, label: &str, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+        self.find(key_id)?.decrypt(label, sealed, aad)
+    }
+
+    /// Move a value from the key `key_id` to the active key. `Ok(None)` when it is under the active key already
+    /// (nothing to store); `Ok(Some(..))` is the new row content, to store in place of the old one.
+    ///
+    /// # Errors
+    /// As [`SecretRing::decrypt`]; the stored value is never changed by an error.
+    ///
+    /// # Panics
+    /// Never for a secret, as [`SecretRing::encrypt`].
+    pub fn reencrypt(
+        &self,
+        key_id: &str,
+        label: &str,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> Result<Option<Stored>> {
+        if key_id == self.active.id {
+            return Ok(None);
+        }
+        let plain = Zeroizing::new(self.decrypt(key_id, label, sealed, aad)?);
+        Ok(Some(self.encrypt(label, &plain, aad)))
+    }
+
+    fn find(&self, key_id: &str) -> Result<&Key> {
+        std::iter::once(&self.active)
+            .chain(&self.old)
+            .find(|key| key.id == key_id)
+            .ok_or_else(|| Error::UnknownKey(key_id.to_owned()))
     }
 }
 
@@ -306,6 +416,16 @@ mod tests {
         };
         assert_eq!(read_while_swapped(0o644), Err(0o644));
         assert_eq!(read_while_swapped(0o600), Ok("opened".to_owned()));
+    }
+
+    #[test]
+    fn from_hex_refuses_anything_but_hex_digits() {
+        let good = "0f".repeat(KEY_LEN);
+        assert!(Key::from_hex(&good).is_ok());
+        for pair in ["+f", "-f", " f", "0x", "g0"] {
+            let damaged = format!("{pair}{}", &good[2..]);
+            assert!(Key::from_hex(&damaged).is_err(), "{pair:?} was accepted");
+        }
     }
 
     /// Stored data depends on these bytes. The value is from OpenSSL's HMAC-SHA-256, not from this crate.

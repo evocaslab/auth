@@ -4,11 +4,15 @@ auth is a Rust library with the building blocks for a web login with a mandatory
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
 
+Status: beta. Releases are `0.x`, so a minor version may break the API;
+[CHANGELOG.md](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md) marks such a change with a **Migration** line.
+
 - **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
   and the policy for adding and removing factors.
 - **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
   web stack. Each security rule the library promises is asserted by a test in
-  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs).
+  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs). The reasons behind design
+  choices are in the [decision records](https://github.com/evocaslab/auth/tree/main/docs/decisions).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
@@ -52,19 +56,19 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
 | `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
 | `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
-| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes, single use) |
+| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes counted by `reserve`, single use) |
 | `secret` | XChaCha20-Poly1305 for small secrets (TOTP seeds) under labelled HMAC subkeys of one master `Key`; AAD-bound; key from bytes, hex or a `0600` file |
 | `sealed` | files at rest: `seal` / `open` with a random data key per item, wrapped under a labelled subkey of the master `Key`; XChaCha20-Poly1305; both bound to a `Context` of the app's ids, so a moved row does not open; the app stores `Sealed { key_id, wrapped_key, content }` and limits the size (one piece, in memory) |
 | `key_ring` | envelope encryption for an app's own record layout: a ring of key-encryption keys (rotation) in a `0600` file that is never replaced, data-key wrap, value `encrypt` / `decrypt`, length-prefixed associated data; XChaCha20-Poly1305 |
 | `second_factor` | one model for TOTP, security keys and recovery codes: `Enrolled`, `Policy` (`Off` / `Optional` / `Required { since, grace }`), `decide` -> `Decision` (`Proceed`, `Challenge`, `EnrolSoon`, `EnrolNow`, `UseOtherAddress`), `may_remove` |
 | `federation` | provider sign-in rules (no protocol): `Identity::new(iss, sub)` (never the e-mail), `decide_sign_in` -> `Decision::{SignIn, CreateAccount, RefuseEmailTaken, RefuseNoAccount}` (never a link by e-mail), `may_link` (uncapped session, fresh step-up), `may_unlink` (keeps a way in), `assurance(claims, trusted, now)` -> `Assurance` (`MultiFactor` only from a trusted issuer with `amr`/`acr` and a fresh `auth_time`), then `decide_login(Login::Provider(..))` |
-| `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `CredentialStaging` / `CeremonyStaging` (recorded writes for an `async` database), `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`); several hosts: `RelyingPartySet` (one relying party per RP ID, `Credential::rp_id`) |
+| `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `CredentialStaging` / `CeremonyStaging` (recorded writes for an `async` database), `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`); several hosts: `RelyingPartySet` (one relying party per RP ID, `Credential::rp_id`); for a key list: `Credential::model_name` (AAGUID, short bundled list, data MPL-2.0), `attachment`, `transport_hints` ([decision 0005](https://github.com/evocaslab/auth/blob/main/docs/decisions/0005-credential-metadata.md)) |
 | `oidc` | feature `oidc`: OpenID Connect relying party over `openidconnect` 4: `Provider::begin` -> authorize URL (PKCE `S256`, `state`, `nonce`) and `Pending`, `finish(Pending, Callback, now, http)` -> `Verified { identity, claims, email }`, `begin_step_up` (`max_age=0`, `auth_time` under 10 min, same identity), `PendingLogins` single-use store; the app supplies the HTTP client |
 | `readiness` | `check` (one relying party) and `check_set` (a set, with key rows per RP ID) -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol, UseOtherAddress}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`; `Client` (`from_ip`, `from_trusted_header`) names the requester, `Typed::known_device` passes the account-wide failure ceiling. In memory, one server process |
 | `session` | when a signed-in session ends: `Policy::new(idle_timeout, lifetime)` (no default), `check(&Times { created_at, last_seen }, now)` -> `Status::{Live { expires_at }, Expired(Expiry::{Idle, Lifetime})}`, `cutoffs(now)` -> bounds to delete expired rows. Stores nothing |
 | `session_cap` | a session that holds less than its user: `Cap::{full, read_only, of}` over `Class::{Read, SensitiveRead, Write, Manage}`, `narrow` (never widens), `permits(granted, class)` and `limit(rights, class_of)` (rights ∩ cap, administrators included), `to_column` / `from_column` (`v1:class:read`; full is `NULL`; unknown text refused). Stores nothing |
-| `access` | feature `access`: pure access evaluator generic over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`), delegation checks (`may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`), explain-why (`Rights::explain`, `Directory::holders`), and `access::laws` test kit |
+| `access` | feature `access`: pure access evaluator generic over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`), delegation checks (`may_grant_role`, `may_grant_assignment`, `may_change_group`, `may_manage_user`), every check takes the session `Cap` as its last AND (`Rights::permits`, `permits_anywhere`), explain-why (`Rights::explain`, `Directory::holders`), and `access::laws` test kit |
 | `step_up` | `StepUp::check(Proof::{Password, Totp, Passkey}, Credentials, now)` -> `Outcome::{Granted(Grant), Refused(Refusal)}`; TOTP once, passkey assertion at most 60 s old |
 | `email` | `normalize`: trim, lower-case, punycode the domain, shape check (ASCII local part <= 64, total <= 254, one `@`, no whitespace or `<>,;"`) |
 | `device` | known devices for the new-device sign-in alert: `issue(now)` -> device cookie and `KnownDevice` row (digest, first and last seen), `classify(known, cookie, now)` -> `Seen::{Known, New, Missing}` (forgotten after 400 days), `alert(Attempt, Seen)` (true only after a successful sign-in from a new or cookie-less browser) |
@@ -141,8 +145,10 @@ Why `webauthn-rs-core` and what the wrapper checks itself:
 [docs/decisions/0002](https://github.com/evocaslab/auth/blob/main/docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
 unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
 the `webauthn` module doc says how to count and, if wanted, convert stored rows.
-Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
-recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
+Before a code or assertion is checked, count the attempt with `throttle::PendingStore::reserve`; after a right one,
+`take` the token. Show recovery codes when the first factor is enrolled. Adding or removing a factor on a signed-in
+session needs a fresh `step_up::Grant` (the registration calls do not ask for one), and call `may_remove` in the
+"remove a factor" handler.
 
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
@@ -176,9 +182,9 @@ Dependabot watch the repo.
 ## Develop
 
 ```bash
-just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-semver-checks via `cargo install --locked`)
+just setup-all   # tools, hooks (needs rustup; cargo-deny, cargo-nextest, cargo-shear, cargo-semver-checks via `cargo install --locked`)
 just q-fast      # edit loop
-just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, script checks
+just q-check     # full gate: fmt, clippy -D warnings, doc, tests, cargo-deny, cargo-shear, script checks
 just release X.Y.Z        # maintainers: on a clean main with a green gate, tag vX.Y.Z (add `push` to push it)
 ```
 
@@ -186,8 +192,8 @@ just release X.Y.Z        # maintainers: on a clean main with a green gate, tag 
 [rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
 the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
 `PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
-creates the GitHub release. `release.yml` then sets its notes to the version's `CHANGELOG.md` section
-(`scripts/release/notes.sh`), and refuses the release before publishing when there is none. For an existing tag:
+creates the GitHub release. Its notes are the version's `CHANGELOG.md` section, and a tag with none is refused before
+publishing. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
@@ -210,6 +216,7 @@ Generated from `needs.yaml` (`needs render`).
 | `prek` (tool) | develop, ci | required | runs the gate hooks (.pre-commit-config.yaml) |
 | `cargo` (tool) | develop, test, ci, release | required | builds, lints and tests the crate |
 | `cargo-deny` (tool) | develop, ci | required | the gate checks advisories, licenses and sources (cargo deny check) |
+| `cargo-shear` (tool) | develop, ci | required | the gate fails on an unused dependency (cargo shear) |
 | `cargo-nextest` (tool) | develop, test, ci | required | runs the Rust tests and prints the slowest (.config/nextest.toml) |
 | `cargo-semver-checks` (tool) | develop, release | optional | catches an accidental API break against the last tag |
 | `node` (tool) | develop, ci | optional | the markdownlint hook runs on Node |

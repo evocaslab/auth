@@ -11,7 +11,7 @@ default_stages: [pre-commit]
 
 repos:
 -   repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.14
+    rev: 0.13.15
     hooks:
     -   id: uv-lock
 
@@ -179,6 +179,13 @@ repos:
         entry: cargo deny --all-features check
         language: system
         files: ^(Cargo\.(toml|lock)|deny\.toml)$
+        pass_filenames: false
+        stages: [pre-push]
+    -   id: cargo-shear
+        name: cargo shear (unused dependencies)
+        entry: cargo shear
+        language: system
+        files: ^(Cargo\.(toml|lock)|.*\.rs)$
         pass_filenames: false
         stages: [pre-push]
 -   repo: local

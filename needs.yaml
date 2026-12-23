@@ -1,7 +1,7 @@
 # needs.yaml: what this repo needs, by context. Convention: HQ practices/needs-by-context.md (v1).
 # contexts: run | develop | test | ci | release.  level: required | optional.  Never a secret value.
 # A library: nothing to run, no display, no service. ci: .github/workflows/check.yml runs `just q-check` on a
-# GitHub-hosted runner (git, node and rustup are on the image; the workflow installs uv, just, cargo-nextest, cargo-deny).
+# GitHub-hosted runner (git, node and rustup are on the image; the workflow installs uv, just, cargo-nextest, cargo-deny, cargo-shear).
 version: 1
 needs:
   - {kind: tool, name: git, contexts: [develop, ci, release], level: required, why: "version control and worktrees",
@@ -20,6 +20,9 @@ needs:
   - {kind: tool, name: cargo-deny, contexts: [develop, ci], level: required,
      why: "the gate checks advisories, licenses and sources (cargo deny check)", check: command,
      fix: "cargo install --locked cargo-deny"}
+  - {kind: tool, name: cargo-shear, contexts: [develop, ci], level: required,
+     why: "the gate fails on an unused dependency (cargo shear)", check: command,
+     fix: "cargo install --locked cargo-shear"}
   - {kind: tool, name: cargo-nextest, contexts: [develop, test, ci], level: required,
      why: "runs the Rust tests and prints the slowest (.config/nextest.toml)", check: command,
      fix: "cargo install --locked cargo-nextest"}

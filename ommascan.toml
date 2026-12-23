@@ -1,0 +1,16 @@
+# Scan settings for this repo (read from the scan root by `ommascan scan static`).
+#
+# Dependency findings cannot be ignored inline. Each entry mirrors an ignore in `deny.toml` and a row in SECURITY.md,
+# and expires (at most 90 days), so the finding comes back for a new look.
+
+[[ignore]]
+paths = ["Cargo.lock"]
+rules = ["GHSA-c38w-74pg-36hr"]
+reason = "rsa 0.9 via openidconnect 4.1: only verifies RS256 with the provider's public key, no private key; no patched 0.9 release"
+expires = "2027-03-20"
+
+[[ignore]]
+paths = ["Cargo.lock"]
+rules = ["RUSTSEC-2026-0543"]
+reason = "chrono is unmaintained, no vulnerability; openidconnect 4.1's public API takes chrono times"
+expires = "2027-03-20"
