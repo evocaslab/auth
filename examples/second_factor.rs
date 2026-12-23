@@ -65,7 +65,8 @@ fn main() -> auth::Result<()> {
     // Browser:  parseRequestOptionsFromJSON, navigator.credentials.get, POST credential.toJSON().
     // Server:   relying_party.start_authentication(&credentials, &mut ceremonies, &user)? and
     //           relying_party.finish_authentication(&mut credentials, &mut ceremonies, &user, body, now)?
-    //           (an Err is a wrong code: `pending.fail(&token)`; the fifth ends the pending login).
+    //           with `pending.reserve(&token, now)` before the check (it counts the attempt; `None` ends
+    //           the pending login) and `pending.take(&token, now)` after an Ok.
     println!("pending login token: {} chars", token.len());
 
     // 5. Removing a factor: never the last primary one under `required`.

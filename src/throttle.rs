@@ -48,10 +48,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Keys a [`Throttle`] holds unless [`Throttle::with_max_keys`] says otherwise.
+const DEFAULT_MAX_KEYS: usize = 100_000;
+
 /// Sliding-window throttle: at most `max_attempts` per key within `window`.
+///
+/// Memory is bounded: it holds at most 100 000 keys ([`Throttle::with_max_keys`]). A new key that
+/// finds the table full drops a tenth of it, the keys with the fewest attempts first (the oldest of
+/// equals first), so a flood of one-off keys does not free a key that is being guessed. A dropped key
+/// starts again from zero.
 #[derive(Debug)]
 pub struct Throttle {
     max_attempts: usize,
+    max_keys: usize,
     window: Duration,
     attempts: Mutex<Attempts>,
 }
@@ -63,15 +72,41 @@ struct Attempts {
     last_sweep: Option<OffsetDateTime>,
 }
 
+/// Drop `count` keys: the ones with the fewest attempts, the longest quiet of equals first.
+fn evict(by_key: &mut HashMap<String, Vec<OffsetDateTime>>, count: usize) {
+    let rank = |times: &[OffsetDateTime]| (times.len(), times.last().copied());
+    let mut ranks: Vec<_> = by_key.values().map(|times| rank(times)).collect();
+    let mut left = count.min(ranks.len());
+    let Some(last) = left.checked_sub(1) else {
+        return;
+    };
+    let (_, &mut highest, _) = ranks.select_nth_unstable(last);
+    by_key.retain(|_, times| {
+        let dropped = left > 0 && rank(times) <= highest;
+        if dropped {
+            left -= 1;
+        }
+        !dropped
+    });
+}
+
 impl Throttle {
     /// A throttle allowing `max_attempts` per `window` per key.
     #[must_use]
     pub fn new(max_attempts: usize, window: Duration) -> Self {
         Self {
             max_attempts,
+            max_keys: DEFAULT_MAX_KEYS,
             window,
             attempts: Mutex::new(Attempts::default()),
         }
+    }
+
+    /// Hold at most `max_keys` keys (at least one) instead of 100 000.
+    #[must_use]
+    pub fn with_max_keys(mut self, max_keys: usize) -> Self {
+        self.max_keys = max_keys.max(1);
+        self
     }
 
     /// Login defaults: 10 attempts per 15 minutes per key.
@@ -97,6 +132,12 @@ impl Throttle {
                 !times.is_empty()
             });
             state.last_sweep = Some(now);
+        }
+        if state.by_key.len() >= self.max_keys && !state.by_key.contains_key(key) {
+            // A tenth at a time, so that a flood does not scan the table for every new key.
+            let room = self.max_keys - (self.max_keys / 10).max(1);
+            let excess = state.by_key.len() - room;
+            evict(&mut state.by_key, excess);
         }
         let times = state.by_key.entry(key.to_owned()).or_default();
         times.retain(|t| *t > cutoff);
@@ -144,7 +185,8 @@ pub struct Pending<T> {
     pub payload: T,
     /// When it was created.
     pub created_at: OffsetDateTime,
-    /// Wrong codes so far.
+    /// Attempts counted so far: [`PendingStore::reserve`] counts one before the code is checked,
+    /// [`PendingStore::fail`] one after a wrong code.
     pub failures: u32,
 }
 
@@ -153,8 +195,13 @@ struct Entry<T> {
     pending: Pending<T>,
 }
 
-/// Pending logins by the digest of their one-time token: 5 minutes, dropped after 5 wrong codes,
-/// single use, one per owner (a new password step replaces the old entry).
+/// Pending logins by the digest of their one-time token: 5 minutes, 5 wrong codes, single use, one
+/// per owner (a new password step replaces the old entry).
+///
+/// Check a code like this, so that parallel guesses cannot pass the budget:
+/// [`PendingStore::reserve`], verify the code, and [`PendingStore::take`] when it is right. A wrong
+/// code needs no further call. [`PendingStore::peek`] only shows the challenge page: `peek`, verify,
+/// [`PendingStore::fail`] lets every request that peeked before the first `fail` guess once.
 pub struct PendingStore<T> {
     ttl: Duration,
     max_failures: u32,
@@ -209,14 +256,34 @@ impl<T: Clone> PendingStore<T> {
         Zeroizing::new(token.expose().to_owned())
     }
 
-    /// Look a token up without consuming it (`None`: unknown, expired or malformed).
+    /// Look a token up without consuming or counting anything (`None`: unknown, expired, malformed
+    /// or out of attempts). Not a gate for checking a code: [`PendingStore::reserve`] is.
     #[must_use]
     pub fn peek(&self, token: &str, now: OffsetDateTime) -> Option<Pending<T>> {
         let digest = Token::parse(token)?.digest();
         lock(&self.entries)
             .get(&digest)
-            .filter(|e| now - e.pending.created_at < self.ttl)
+            .filter(|e| self.is_open(e, now))
             .map(|e| e.pending.clone())
+    }
+
+    /// Count one attempt **before** the code is checked, in one step: at most `max_failures` calls
+    /// succeed for a token, however they race. Then check the code and [`PendingStore::take`] the
+    /// token if it is right (also after the last attempt); do not call [`PendingStore::fail`] as
+    /// well, it would count the attempt twice. `None`: unknown, expired, malformed or out of
+    /// attempts.
+    #[must_use]
+    pub fn reserve(&self, token: &str, now: OffsetDateTime) -> Option<Pending<T>> {
+        let digest = Token::parse(token)?.digest();
+        let mut map = lock(&self.entries);
+        let entry = map.get_mut(&digest).filter(|e| self.is_open(e, now))?;
+        entry.pending.failures += 1;
+        Some(entry.pending.clone())
+    }
+
+    /// Not expired and with an attempt left.
+    fn is_open(&self, entry: &Entry<T>, now: OffsetDateTime) -> bool {
+        now - entry.pending.created_at < self.ttl && entry.pending.failures < self.max_failures
     }
 
     /// Consume the token after a correct code.
@@ -229,7 +296,8 @@ impl<T: Clone> PendingStore<T> {
             .map(|e| e.pending)
     }
 
-    /// Count a wrong code; the entry is dropped once the budget is spent.
+    /// Count a wrong code; the entry is dropped once the budget is spent. It counts after the check,
+    /// so it does not stop parallel guesses: use [`PendingStore::reserve`].
     pub fn fail(&self, token: &str) {
         let Some(digest) = Token::parse(token).map(|t| t.digest()) else {
             return;
@@ -260,6 +328,19 @@ mod tests {
         }
         assert_eq!(lock(&t.attempts).by_key["k"].len(), 3);
         assert!(t.check("k", t0() + Duration::seconds(120)).is_err());
+    }
+
+    #[test]
+    fn the_key_set_is_capped_and_the_most_tried_keys_survive() {
+        let t = Throttle::new(3, Duration::minutes(1)).with_max_keys(10);
+        for _ in 0..3 {
+            t.check("attacked", t0()).unwrap();
+        }
+        for i in 0..1000 {
+            t.check(&format!("flood{i}"), t0()).unwrap();
+            assert!(t.tracked_keys() <= 10, "{}", t.tracked_keys());
+        }
+        assert!(t.check("attacked", t0()).is_err(), "still blocked");
     }
 
     #[test]
