@@ -94,8 +94,12 @@ impl Hasher {
     /// Hash a password into a PHC string with a fresh random salt.
     ///
     /// # Errors
-    /// [`Error::Hash`]: the hasher rejects the input (not expected for normal passwords).
+    /// [`Error::PasswordPolicy`]: longer than [`MAX_PASSWORD_LEN`] characters. [`Error::Hash`]: the
+    /// hasher rejects the input (not expected for normal passwords).
     pub fn hash(&self, password: &str) -> Result<String> {
+        if is_over_long(password) {
+            return Err(Error::PasswordPolicy(TOO_LONG));
+        }
         Ok(self
             .argon2
             .hash_password(password.as_bytes())
@@ -104,18 +108,24 @@ impl Hasher {
     }
 
     /// Verify a password against a PHC string (any Argon2 parameters it records). A malformed hash
-    /// counts as a mismatch.
+    /// counts as a mismatch, and so does a password longer than [`MAX_PASSWORD_LEN`] characters,
+    /// without any Argon2 work (the answer depends only on the input, not on the account).
     #[must_use]
     pub fn verify(&self, password: &str, phc: &str) -> bool {
-        PasswordHash::new(phc).is_ok_and(|parsed| {
-            self.argon2
-                .verify_password(password.as_bytes(), &parsed)
-                .is_ok()
-        })
+        !is_over_long(password)
+            && PasswordHash::new(phc).is_ok_and(|parsed| {
+                self.argon2
+                    .verify_password(password.as_bytes(), &parsed)
+                    .is_ok()
+            })
     }
 
     /// Burn one verification against a dummy hash: call it for an unknown or locked account so the
     /// response takes as long as for a known one.
+    ///
+    /// The dummy hash uses the current parameters. After they change, a stored hash made with the old
+    /// ones takes another time than this until it is rehashed ([`Hasher::needs_rehash`]), so during
+    /// that window timing can tell such an account from an unknown one.
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the work is the point; a match against the dummy hash means nothing"
@@ -161,7 +171,14 @@ impl Hasher {
 /// refused, never truncated.
 pub const MAX_PASSWORD_LEN: usize = 256;
 
-/// Passwords no policy should let through; the full breached-password check is [`pwned`], whose HTTP
+/// The refusal of a password over [`MAX_PASSWORD_LEN`].
+const TOO_LONG: &str = "at most 256 characters";
+
+fn is_over_long(password: &str) -> bool {
+    password.chars().nth(MAX_PASSWORD_LEN).is_some()
+}
+
+/// A few very common passwords, not a breach list: the breached-password check is [`pwned`], whose HTTP
 /// call is the application's job.
 const COMMON_PASSWORDS: &[&str] = &[
     "password",
@@ -204,20 +221,23 @@ impl Policy {
     pub fn check(self, password: &str, username: &str) -> Result<()> {
         let len = password.chars().count();
         if len < self.min_len {
-            return Err(Error::PasswordPolicy(if self.min_len >= 15 {
-                "at least 15 characters"
-            } else {
-                "at least 12 characters"
+            // The error text is static, so only the usual minimums are named.
+            return Err(Error::PasswordPolicy(match self.min_len {
+                8 => "at least 8 characters",
+                10 => "at least 10 characters",
+                12 => "at least 12 characters",
+                14 => "at least 14 characters",
+                15 => "at least 15 characters",
+                16 => "at least 16 characters",
+                _ => "shorter than the minimum length",
             }));
         }
         if len > MAX_PASSWORD_LEN {
-            return Err(Error::PasswordPolicy("at most 256 characters"));
+            return Err(Error::PasswordPolicy(TOO_LONG));
         }
         let lower = password.to_lowercase();
         if COMMON_PASSWORDS.contains(&lower.as_str()) {
-            return Err(Error::PasswordPolicy(
-                "too common, it is on the list of leaked passwords",
-            ));
+            return Err(Error::PasswordPolicy("too common"));
         }
         let user = username.trim().to_lowercase();
         if user.chars().count() >= 3 && lower.contains(&user) {
@@ -417,5 +437,39 @@ mod tests {
         assert!(hasher.verify(&password, &phc));
         assert!(!hasher.verify(&wrong, &phc));
         assert!(!hasher.verify(&password, "not a phc string"));
+    }
+
+    #[test]
+    fn the_too_short_message_never_names_another_minimum() {
+        let refusal = |min_len| Policy { min_len }.check("a", "").unwrap_err();
+        for (min_len, text) in [
+            (8, "at least 8 characters"),
+            (12, "at least 12 characters"),
+            (15, "at least 15 characters"),
+            (13, "shorter than the minimum length"),
+        ] {
+            assert_eq!(refusal(min_len), Error::PasswordPolicy(text));
+        }
+    }
+
+    #[test]
+    fn over_long_passwords_are_neither_hashed_nor_verified() {
+        let hasher = Hasher::new(Params::cheap()).unwrap();
+        let longest = "é".repeat(MAX_PASSWORD_LEN);
+        let phc = hasher.hash(&longest).unwrap();
+        assert!(hasher.verify(&longest, &phc));
+
+        let over = format!("{longest}é");
+        assert_eq!(
+            hasher.hash(&over),
+            Err(Error::PasswordPolicy("at most 256 characters"))
+        );
+        // A hash an older release (or another tool) made of it does not verify either.
+        let made_elsewhere = hasher
+            .argon2
+            .hash_password(over.as_bytes())
+            .unwrap()
+            .to_string();
+        assert!(!hasher.verify(&over, &made_elsewhere));
     }
 }

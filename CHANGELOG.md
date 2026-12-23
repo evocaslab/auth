@@ -8,6 +8,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
+### Fixed
+
+- `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
+  key file loaded instead of being refused. Valid keys are unchanged.
+
 ### Added
 
 - `webauthn`: what a key is, for the app's key list. `Credential::aaguid` (`Aaguid`, captured at registration),
@@ -119,6 +124,24 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 - The XChaCha20-Poly1305 cipher now wipes its own copy of the key when dropped (the `zeroize` feature).
 - `key_ring::create_file` gives each call its own staged file: two threads creating one path could make one fail or
   remove the other's staged file.
+- `throttle::PendingStore::reserve` counts an attempt in one step before the code is checked. `peek`, verify, `fail`
+  let parallel requests guess past the budget: use `reserve`, then `take` on a right code. `peek` now answers `None`
+  once the attempts are used up.
+- `throttle::Throttle` holds at most 100 000 keys (`Throttle::with_max_keys`); when full it drops the keys with the
+  fewest attempts first.
+- `webauthn::MemoryStore` drops expired ceremonies and holds at most 10 000; `CeremonyStore` says an implementation
+  must bound its size.
+- `webauthn`: a signature counter that did not grow is `Error::CounterRegression` from `finish_authentication` too.
+  __Migration__: code that matched `Error::WebAuthn` for every refused assertion also handles the new variant.
+- `webauthn::RelyingParty::with_origins` refuses an `http` origin unless its host is loopback (`localhost`,
+  `*.localhost`, `127.0.0.0/8`, `[::1]`). __Migration__: serve any other origin over `https`.
+- `password::Hasher` neither hashes nor verifies a password over `MAX_PASSWORD_LEN` (256) characters.
+  __Migration__: an app that stored hashes of longer passwords without `Policy::check` has those users reset.
+- `password::Policy::check` no longer says "at least 12 characters" for another minimum, and calls a listed password
+  "too common" instead of "on the list of leaked passwords".
+- `totp::Secret::check` refuses a code mixed with other characters; only whitespace and dashes are ignored.
+- Documented on the calls that need it: adding or removing a factor needs a fresh step-up, and
+  `finish_passwordless` returns before the app's lock and active checks.
 
 ## [0.12.0] - 2026-12-14
 

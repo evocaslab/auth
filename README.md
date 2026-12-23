@@ -4,11 +4,15 @@ auth is a Rust library with the building blocks for a web login with a mandatory
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
 
+Status: beta. Releases are `0.x`, so a minor version may break the API;
+[CHANGELOG.md](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md) marks such a change with a **Migration** line.
+
 - **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
   and the policy for adding and removing factors.
 - **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
   web stack. Each security rule the library promises is asserted by a test in
-  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs).
+  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs). The reasons behind design
+  choices are in the [decision records](https://github.com/evocaslab/auth/tree/main/docs/decisions).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
@@ -52,7 +56,7 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
 | `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
 | `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
-| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes, single use) |
+| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes counted by `reserve`, single use) |
 | `secret` | XChaCha20-Poly1305 for small secrets (TOTP seeds) under labelled HMAC subkeys of one master `Key`; AAD-bound; key from bytes, hex or a `0600` file |
 | `sealed` | files at rest: `seal` / `open` with a random data key per item, wrapped under a labelled subkey of the master `Key`; XChaCha20-Poly1305; both bound to a `Context` of the app's ids, so a moved row does not open; the app stores `Sealed { key_id, wrapped_key, content }` and limits the size (one piece, in memory) |
 | `key_ring` | envelope encryption for an app's own record layout: a ring of key-encryption keys (rotation) in a `0600` file that is never replaced, data-key wrap, value `encrypt` / `decrypt`, length-prefixed associated data; XChaCha20-Poly1305 |
@@ -141,8 +145,10 @@ Why `webauthn-rs-core` and what the wrapper checks itself:
 [docs/decisions/0002](https://github.com/evocaslab/auth/blob/main/docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
 unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
 the `webauthn` module doc says how to count and, if wanted, convert stored rows.
-Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
-recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
+Before a code or assertion is checked, count the attempt with `throttle::PendingStore::reserve`; after a right one,
+`take` the token. Show recovery codes when the first factor is enrolled. Adding or removing a factor on a signed-in
+session needs a fresh `step_up::Grant` (the registration calls do not ask for one), and call `may_remove` in the
+"remove a factor" handler.
 
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
@@ -186,8 +192,8 @@ just release X.Y.Z        # maintainers: on a clean main with a green gate, tag 
 [rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
 the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
 `PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
-creates the GitHub release. `release.yml` then sets its notes to the version's `CHANGELOG.md` section
-(`scripts/release/notes.sh`), and refuses the release before publishing when there is none. For an existing tag:
+creates the GitHub release. Its notes are the version's `CHANGELOG.md` section, and a tag with none is refused before
+publishing. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new

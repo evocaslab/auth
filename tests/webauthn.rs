@@ -369,11 +369,11 @@ fn a_counter_that_does_not_grow_is_refused() {
     stores.enrol(&user, &key, "key").unwrap();
     stores.login(&user, &key, 5).unwrap();
     assert!(
-        is_webauthn_error(&stores.login(&user, &key, 5)),
+        matches!(stores.login(&user, &key, 5), Err(Error::CounterRegression)),
         "same counter: a clone"
     );
     assert!(
-        is_webauthn_error(&stores.login(&user, &key, 4)),
+        matches!(stores.login(&user, &key, 4), Err(Error::CounterRegression)),
         "lower counter: a clone"
     );
     stores.login(&user, &key, 6).unwrap();
