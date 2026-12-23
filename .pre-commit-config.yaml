@@ -11,7 +11,7 @@ default_stages: [pre-commit]
 
 repos:
 -   repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.15
+    rev: 0.13.16
     hooks:
     -   id: uv-lock
 
@@ -197,6 +197,15 @@ repos:
         language: python
         additional_dependencies: ["evocaslab-tierline==0.6.0"]
         files: ^docs/backlog/B-[^/]*\.md$
+
+-   repo: https://github.com/evocaslab/dossier
+    # The documents of dossier.yaml, and the crate's registry page has absolute links only. Pinned by the commit of the
+    # release tag.
+    rev: 5e5e867929dd35df14f7c1c9513810d527a18dbe # v0.5.0
+    hooks:
+    -   id: dossier
+        # The hook's default skips `boundaries`; here it is a bash script with no project tools, so it runs too.
+        args: []
 
 -   repo: local
     hooks:
