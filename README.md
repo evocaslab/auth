@@ -192,8 +192,8 @@ just release X.Y.Z        # maintainers: on a clean main with a green gate, tag 
 [rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
 the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
 `PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
-creates the GitHub release. `release.yml` then sets its notes to the version's `CHANGELOG.md` section
-(`scripts/release/notes.sh`), and refuses the release before publishing when there is none. For an existing tag:
+creates the GitHub release. Its notes are the version's `CHANGELOG.md` section, and a tag with none is refused before
+publishing. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
