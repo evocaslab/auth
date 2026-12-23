@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-21.
+Reviewed against the code on 2026-12-23.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
@@ -132,7 +132,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   person's account, and a pending sign-in never changes factors once one is confirmed (`tests/sign_in.rs`).
 - No module reads the clock, the environment or a database: the app passes `now` and implements the traits. One
   exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`). The `testkit` feature also times sign-in calls for its
-  same-cost check (`src/testkit.rs`).
+  same-cost check (`src/testkit.rs`), and its replacement checks default `App::now_unix` to the system clock for
+  apps without a fake one (`src/testkit/replace.rs`). `scripts/docs/boundaries.sh` allows exactly these lines.
 - A stored credential signs in only for the user it belongs to: the WebAuthn library checks neither the owner nor the
   user handle, `src/webauthn.rs` does (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
 - A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519, RSA over
