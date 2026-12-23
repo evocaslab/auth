@@ -115,12 +115,13 @@ impl Throttle {
         Self::new(10, Duration::minutes(15))
     }
 
-    /// Record an attempt for `key` and tell whether it is allowed. Refused attempts count too, so
-    /// hammering extends the wait.
+    /// Record an attempt for `key` and tell whether it is allowed. Only allowed attempts are
+    /// recorded: a refused one does not extend the wait, so a client that waits as told is let in and
+    /// one key never holds more than `max_attempts` entries.
     ///
     /// # Errors
     /// The time to put in `Retry-After`: until the oldest attempt in the window falls out (at least a
-    /// second).
+    /// second); it is exact, nothing else can move it earlier or later.
     pub fn check(&self, key: &str, now: OffsetDateTime) -> Result<(), Duration> {
         let mut state = lock(&self.attempts);
         let cutoff = now - self.window;
@@ -143,11 +144,6 @@ impl Throttle {
         times.retain(|t| *t > cutoff);
         if times.len() >= self.max_attempts {
             let oldest = times.iter().copied().min().unwrap_or(now);
-            times.push(now);
-            // Keep the newest `max_attempts` only: hammering still extends the wait, and one client
-            // cannot grow the list.
-            let excess = times.len().saturating_sub(self.max_attempts);
-            times.drain(..excess);
             return Err((oldest + self.window - now).max(Duration::seconds(1)));
         }
         times.push(now);
@@ -167,6 +163,10 @@ impl Throttle {
     }
 
     /// Forget a key (after a successful login).
+    ///
+    /// Key rule: clear only the key that names the identity that just proved itself (client address
+    /// plus identity). Never clear a client-only key on a login: an attacker who owns one account
+    /// would log in to it between guesses at other accounts and reset the budget for all of them.
     pub fn clear(&self, key: &str) {
         lock(&self.attempts).by_key.remove(key);
     }
@@ -237,11 +237,22 @@ impl<T> PendingStore<T> {
 
 impl<T: Clone> PendingStore<T> {
     /// Create a pending login for `owner` and return its token (the only copy; the store keeps the
-    /// digest). Replaces the owner's earlier entry and drops expired ones.
+    /// digest). Replaces the owner's earlier entry, which hands its wrong-code count on (a new
+    /// password step does not refill the budget), and drops expired ones. Once an entry spends the
+    /// budget it is gone; the account lockout ([`LockoutPolicy`]) bounds what follows.
     pub fn insert(&self, owner: &str, payload: T, now: OffsetDateTime) -> Zeroizing<String> {
         let token = Token::generate();
         let mut map = lock(&self.entries);
-        map.retain(|_, e| e.owner != owner && now - e.pending.created_at < self.ttl);
+        let mut failures = 0;
+        map.retain(|_, e| {
+            let live = now - e.pending.created_at < self.ttl;
+            // A spent entry hands nothing on: `reserve` leaves one in the map, and its count
+            // would make the new token dead on arrival.
+            if live && e.owner == owner && e.pending.failures < self.max_failures {
+                failures = e.pending.failures;
+            }
+            live && e.owner != owner
+        });
         map.insert(
             token.digest(),
             Entry {
@@ -249,7 +260,7 @@ impl<T: Clone> PendingStore<T> {
                 pending: Pending {
                     payload,
                     created_at: now,
-                    failures: 0,
+                    failures,
                 },
             },
         );
@@ -321,13 +332,90 @@ mod tests {
     }
 
     #[test]
-    fn hammering_does_not_grow_a_key_and_still_extends_the_wait() {
+    fn hammering_does_not_grow_a_key() {
         let t = Throttle::new(3, Duration::minutes(1));
         for second in 0..100 {
             let _refused_or_not = t.check("k", t0() + Duration::seconds(second));
         }
         assert_eq!(lock(&t.attempts).by_key["k"].len(), 3);
-        assert!(t.check("k", t0() + Duration::seconds(120)).is_err());
+    }
+
+    #[test]
+    fn retry_after_is_exact_and_a_client_waiting_that_long_is_let_in() {
+        let t = Throttle::new(2, Duration::minutes(1));
+        t.check("k", t0()).unwrap();
+        t.check("k", t0() + Duration::seconds(10)).unwrap();
+        // Refused at 20 s: the oldest attempt (0 s) falls out at 60 s, so 40 s to wait.
+        let wait = t.check("k", t0() + Duration::seconds(20)).unwrap_err();
+        assert_eq!(wait, Duration::seconds(40));
+        // Hammering while refused must not move the answer.
+        let again = t.check("k", t0() + Duration::seconds(30)).unwrap_err();
+        assert_eq!(again, Duration::seconds(30));
+        // Waiting as told succeeds: the refusals did not count against the client.
+        t.check("k", t0() + Duration::seconds(20) + wait).unwrap();
+    }
+
+    #[test]
+    fn clear_forgets_only_the_key_it_is_given() {
+        // Key rule: clear after a successful login with the key of that login (client plus identity),
+        // never with a client-only key another identity shares.
+        let t = Throttle::new(1, Duration::minutes(1));
+        t.check("client|alice", t0()).unwrap();
+        t.check("client", t0()).unwrap();
+        t.clear("client|alice");
+        assert!(t.check("client", t0() + Duration::seconds(1)).is_err());
+        assert!(t.check("client|alice", t0() + Duration::seconds(1)).is_ok());
+    }
+
+    #[test]
+    fn a_repeated_password_step_keeps_the_owners_failures() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        for _ in 0..4 {
+            store.fail(&first);
+        }
+        let second = store.insert("alice", 1, t0() + Duration::seconds(1));
+        assert_eq!(
+            store
+                .peek(&second, t0() + Duration::seconds(1))
+                .unwrap()
+                .failures,
+            4
+        );
+        store.fail(&second);
+        assert!(store.peek(&second, t0() + Duration::seconds(1)).is_none());
+        // Another owner is unaffected.
+        let other = store.insert("bob", 2, t0());
+        assert_eq!(store.peek(&other, t0()).unwrap().failures, 0);
+    }
+
+    #[test]
+    fn a_budget_spent_through_reserve_does_not_kill_the_next_token() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        for _ in 0..5 {
+            assert!(store.reserve(&first, t0()).is_some());
+        }
+        assert!(store.reserve(&first, t0()).is_none());
+        // The spent entry is still in the map; the new password step must get a usable token.
+        let second = store.insert("alice", 1, t0() + Duration::seconds(1));
+        assert_eq!(
+            store
+                .peek(&second, t0() + Duration::seconds(1))
+                .unwrap()
+                .failures,
+            0
+        );
+    }
+
+    #[test]
+    fn an_expired_earlier_entry_does_not_carry_failures() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        store.fail(&first);
+        let later = t0() + Duration::minutes(6);
+        let second = store.insert("alice", 1, later);
+        assert_eq!(store.peek(&second, later).unwrap().failures, 0);
     }
 
     #[test]

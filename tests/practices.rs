@@ -413,17 +413,13 @@ fn throttle_refuses_with_a_retry_after_and_keys_are_independent() {
 }
 
 #[test]
-fn refused_attempts_count_so_hammering_extends_the_wait() {
+fn refused_attempts_do_not_extend_the_wait() {
     let t = Throttle::new(1, Duration::minutes(1));
     t.check("a", t0()).unwrap();
     assert!(t.check("a", t0() + Duration::seconds(30)).is_err());
     assert!(
-        t.check("a", t0() + Duration::seconds(61)).is_err(),
-        "the refused attempt at 30 s counts"
-    );
-    assert!(
-        t.check("a", t0() + Duration::seconds(152)).is_ok(),
-        "a minute of quiet after the last one"
+        t.check("a", t0() + Duration::seconds(61)).is_ok(),
+        "the refused attempt at 30 s is not recorded: the stated wait was right"
     );
 }
 
