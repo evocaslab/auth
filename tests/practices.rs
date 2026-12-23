@@ -489,6 +489,36 @@ fn pending_login_is_single_use_expires_and_drops_after_five_wrong_codes() {
     assert!(store.take(&second, t0()).is_none(), "single use");
 }
 
+#[test]
+fn concurrent_guesses_cannot_pass_the_pending_budget() {
+    let store = PendingStore::<&str>::default();
+    let token = store.insert("u1", "phone", t0());
+    let admitted = std::thread::scope(|scope| {
+        let guesses: Vec<_> = (0..20)
+            .map(|_| scope.spawn(|| store.reserve(&token, t0()).is_some()))
+            .collect();
+        guesses
+            .into_iter()
+            .filter_map(|guess| guess.join().ok())
+            .filter(|admitted| *admitted)
+            .count()
+    });
+    assert_eq!(admitted, 5);
+    assert!(store.reserve(&token, t0()).is_none());
+    assert!(store.peek(&token, t0()).is_none(), "the budget is spent");
+    // The last reserved guess may be the right one: it still completes, once.
+    assert!(store.take(&token, t0()).is_some());
+    assert!(store.take(&token, t0()).is_none());
+
+    let token = store.insert("u1", "phone", t0());
+    assert_eq!(store.reserve(&token, t0()).unwrap().failures, 1);
+    assert!(store.reserve("garbage", t0()).is_none());
+    assert!(
+        store.reserve(&token, t0() + Duration::minutes(5)).is_none(),
+        "expired"
+    );
+}
+
 // --- secrets at rest ---------------------------------------------------------------------------
 
 const TOTP_LABEL: &str = "app:totp-secret:v1";

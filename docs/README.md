@@ -3,6 +3,7 @@
 | Where | What |
 | --- | --- |
 | [use-cases.md](use-cases.md) | what the library is for, one row per login step, and what is out of scope |
+| [sign-in-with-your-phone.md](sign-in-with-your-phone.md) | "sign in with your phone" (WebAuthn hybrid): what the site, phone and computer need, and what to offer a phone with no passkey |
 | [backlog/](backlog/README.md) | where to report a bug or ask for a feature |
 | [CHORES.md](CHORES.md) | recurring work: git cleanup, backlog review, upgrades (`just docs-chores`) |
 | [runbook.md](runbook.md) | how to run, check and restart a service (stub) |

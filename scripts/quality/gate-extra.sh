@@ -10,10 +10,10 @@ extra_stages() {
   stage fix-cargo-fmt cargo fmt --all
   stage cargo-fmt cargo fmt --all --check
   stage cargo-clippy cargo clippy --all-targets --all-features --locked -- -D warnings
-  stage cargo-shear cargo shear # unused dependencies
   if [[ "$1" == "full" ]]; then
     stage cargo-doc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
     stage cargo-test cargo test --all-features --locked
     stage cargo-deny cargo deny --all-features check # optional dependencies too
+    stage cargo-shear cargo shear # unused dependencies
   fi
 }

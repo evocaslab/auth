@@ -52,7 +52,8 @@ lines first), then run the app's tests.
 
 - Pass `now` from the app's clock; never compute it inside a helper you write around the library.
 - Store digests, never raw tokens or recovery codes; keep the secrets key outside the database.
-- Count a failed `finish_authentication` as a wrong code in `PendingStore`, the same as a wrong TOTP code.
+- Count an attempt with `PendingStore::reserve` before checking a code or assertion, and `take` after a right one.
+- Require a fresh `step_up::Grant` to add or remove a factor on a signed-in session: the `webauthn` calls do not.
 - Recovery codes never satisfy a `Required` policy on their own; do not add a path that treats them as a factor.
 - Key a throttle by client address plus identity, never by a constant.
 - An RP ID is the narrowest domain covering one app's hosts, never shared by separate apps, and a key stays

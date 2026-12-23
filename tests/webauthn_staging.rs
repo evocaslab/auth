@@ -1,7 +1,6 @@
 //! The staging stores: the writes a ceremony makes, recorded for an app to apply to its database. A whole
 //! ceremony through them is in `tests/webauthn.rs`.
 #![cfg(feature = "webauthn")]
-
 use auth::webauthn::{
     CeremonyStaging, CeremonyStore, Credential, CredentialStaging, CredentialStore, UserHandle,
 };
@@ -23,6 +22,7 @@ fn credential(user: &UserHandle, id: u8) -> Credential {
         last_used_at: None,
         discoverable: false,
         rp_id: "example.com".to_owned(),
+        aaguid: None,
     }
 }
 

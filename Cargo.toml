@@ -10,7 +10,7 @@ repository = "https://github.com/evocaslab/auth"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 # The crate on the registry carries the library and its texts, not the repo tooling.
-include = ["/src", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE*"]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE*", "/LICENSES/MPL-2.0.txt"]
 
 [lib]
 name = "auth"
@@ -21,8 +21,9 @@ default = []
 # QR codes for TOTP enrollment (`totp::qr_svg`, `totp::qr_text`); pulls in `qrcodegen`.
 qr = ["dep:qrcodegen"]
 # WebAuthn / FIDO2 security keys and passkeys as a second factor (`webauthn`); pulls in `webauthn-rs-core` (MPL-2.0,
-# pure Rust, RustCrypto), `p256` and `p384` (rows stored by older versions), `url`, `serde` and `serde_json`.
-webauthn = ["dep:webauthn-rs-core", "dep:p256", "dep:p384", "dep:url", "dep:serde", "dep:serde_json"]
+# pure Rust, RustCrypto), `p256` and `p384` (rows stored by older versions), `url`, `serde`, `serde_json` and
+# `serde_cbor_2` (already in `webauthn-rs-core`'s tree).
+webauthn = ["dep:webauthn-rs-core", "dep:serde_cbor_2", "dep:p256", "dep:p384", "dep:url", "dep:serde", "dep:serde_json"]
 # axum 0.8 glue for a cookie session (`axum`: `SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers);
 # pulls in `axum` and `axum-extra` (cookie only). The crate stays axum-free by default.
 axum = ["dep:axum", "dep:axum-extra"]
@@ -59,6 +60,8 @@ time = { version = "0.3.55", default-features = false }
 url = { version = "2.5", optional = true }
 # Exact pin: this is the library's "experts only" API, which may change in a patch release.
 webauthn-rs-core = { version = "=0.6.3", optional = true }
+# Only to read `authData` (the AAGUID) out of a registration's attestation object.
+serde_cbor_2 = { version = "0.13", optional = true }
 # Only to recover the `y` coordinate of an elliptic public key stored compressed.
 p256 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
 p384 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
@@ -68,9 +71,15 @@ zeroize = { version = "1.9.1", features = ["derive"] }
 missing_docs = "deny"
 unsafe_code = "forbid"
 
+[lints.cargo]
+unused_dependencies = "warn"
+
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+allow_attributes = "deny"
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -97,6 +106,10 @@ required-features = ["oidc"]
 
 [[test]]
 name = "testkit"
+required-features = ["testkit"]
+
+[[test]]
+name = "testkit_replace"
 required-features = ["testkit"]
 
 [[test]]

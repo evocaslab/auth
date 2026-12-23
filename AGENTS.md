@@ -148,9 +148,11 @@ git worktree add -b <type>/<short-name> .worktrees/<short-name> origin/main
 
 ## Layout
 
-- uv workspace: the root `pyproject.toml` holds only shared tooling; installable members live in
-  `packages/<name>/` (src layout, a `py.typed` marker, tests in `packages/<name>/tests/`); tests of the
-  repo scripts (`scripts/`) live in `tests/`.
+- Single Rust crate: `Cargo.toml`, `src/` (library modules, one per feature area) and `tests/*.rs` (integration and
+  property tests, `tests/support/` helpers, `tests/fixtures/`). The root `pyproject.toml` holds only the tooling for
+  repo scripts (`scripts/`, `tests/*.py`), with no Python packages.
+- `rust-version` in `Cargo.toml` is what consumers need and may trail the pinned toolchain (`rust-toolchain.toml`);
+  raise it only when the code needs a newer Rust.
 - `justfile` imports one module per area from `just/<module>.just`; recipes are `<prefix>-<action>`
   with a one-line comment above. Longer shell goes to `scripts/<module>/`.
 
@@ -198,6 +200,8 @@ from the text above, this section wins.
 - A breaking change is a major version (minor while `0.x`) with a __Migration__ line in `CHANGELOG.md`.
 - Releases: only `just release <version>` from a green `main` (tag = `Cargo.toml` version, CHANGELOG section,
   `cargo-semver-checks`). Tags are never moved or deleted; a bad release is superseded by the next patch.
+- Version stamp: none, on purpose. A library is not a running build: consumers pin a tag or a registry version
+  (visible in their `Cargo.lock`), and HQ's `just repos-versions` compares the newest tag with the code.
 - Dependencies: `cargo deny check` is a gate stage (`deny.toml`); keep the dependency list short, a library's
   dependencies become every consumer's.
 - Refactoring ([HQ refactoring-and-smells](https://github.com/evocaslab/hq/blob/main/practices/refactoring-and-smells.md)):
