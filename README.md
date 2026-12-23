@@ -4,11 +4,15 @@ auth is a Rust library with the building blocks for a web login with a mandatory
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
 
+Status: beta. Releases are `0.x`, so a minor version may break the API;
+[CHANGELOG.md](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md) marks such a change with a **Migration** line.
+
 - **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
   and the policy for adding and removing factors.
 - **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
   web stack. Each security rule the library promises is asserted by a test in
-  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs).
+  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs). The reasons behind design
+  choices are in the [decision records](https://github.com/evocaslab/auth/tree/main/docs/decisions).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
