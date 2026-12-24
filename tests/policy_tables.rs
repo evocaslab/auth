@@ -240,6 +240,16 @@ const NOTHING: (bool, bool, Option<u64>) = (false, false, None);
 
 /// Step-up with a password: right, wrong, empty, not set up, method not allowed, nothing allowed.
 #[test]
+fn proof_debug_names_the_method_and_hides_what_was_typed() {
+    assert_eq!(format!("{:?}", Proof::Password(PASSWORD)), "Password(..)");
+    assert_eq!(format!("{:?}", Proof::Totp("123456")), "Totp(..)");
+    let passkey = Proof::Passkey {
+        asserted_at: at(NOW),
+    };
+    assert!(format!("{passkey:?}").starts_with("Passkey { asserted_at: "));
+}
+
+#[test]
 fn step_up_password_table() {
     let rows = [
         row("ok", ALL, Proof::Password(PASSWORD), PW, Want::Granted),
