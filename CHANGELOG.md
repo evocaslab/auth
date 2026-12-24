@@ -6,6 +6,10 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added: logo
+
+- A logo (a letter mark in the family colours), favicon and icon files, built from `brand/brand.yaml`.
+
 Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 ### Fixed

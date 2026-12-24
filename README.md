@@ -1,5 +1,10 @@
 # auth
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/generated/wordmark-dark.svg">
+  <img alt="auth logo" src="brand/generated/wordmark.svg" height="56">
+</picture>
+
 auth is a Rust library with the building blocks for a web login with a mandatory second factor, for apps that bring
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
