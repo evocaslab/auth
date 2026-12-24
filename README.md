@@ -4,11 +4,15 @@ auth is a Rust library with the building blocks for a web login with a mandatory
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
 
+Status: beta. Releases are `0.x`, so a minor version may break the API;
+[CHANGELOG.md](CHANGELOG.md) marks such a change with a **Migration** line.
+
 - **What.** Argon2id passwords, TOTP, opaque tokens, recovery codes, throttling, WebAuthn (passkeys and security keys)
   and the policy for adding and removing factors.
 - **Why.** No framework, no storage, no clock (functions take `now`): your app supplies them, so the library fits any
   web stack. Each security rule the library promises is asserted by a test in
-  [`tests/practices.rs`](https://github.com/evocaslab/auth/blob/main/tests/practices.rs).
+  [`tests/practices.rs`](tests/practices.rs). The reasons behind design
+  choices are in the [decision records](docs/decisions).
 - **How.** Add `evocaslab-auth` under the key `auth` (see [Install](#install)), then start from
   `password::Hasher` and `second_factor::decide`.
 
@@ -44,7 +48,9 @@ auth = { git = "https://github.com/evocaslab/auth", tag = "v0.12.0", package = "
 
 ## Use
 
-What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/auth/blob/main/docs/use-cases.md).
+What it is for, step by step: [docs/use-cases.md](docs/use-cases.md). Who needs what, with the test of each story:
+[docs/user-stories.md](docs/user-stories.md). How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). Name and colours:
+[docs/brand.md](docs/brand.md), defined in [brand/brand.yaml](brand/brand.yaml).
 
 | Module | What |
 | --- | --- |
@@ -52,13 +58,13 @@ What it is for, step by step: [docs/use-cases.md](https://github.com/evocaslab/a
 | `totp` | RFC 6238, 6 digits, 30 s, one step of skew, `check_after` replay guard, `otpauth` URL; QR with feature `qr` |
 | `token` | 256-bit opaque tokens, SHA-256 digests, `digest_of_received` shape check |
 | `recovery` | ten single-use codes, unbiased symbols, HMAC-SHA-256 digests under a key outside the database |
-| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes, single use) |
+| `throttle` | sliding-window `Throttle`, `LockoutPolicy`, `PendingStore` (5 min, 5 wrong codes counted by `reserve`, single use) |
 | `secret` | XChaCha20-Poly1305 for small secrets (TOTP seeds) under labelled HMAC subkeys of one master `Key`; AAD-bound; key from bytes, hex or a `0600` file |
 | `sealed` | files at rest: `seal` / `open` with a random data key per item, wrapped under a labelled subkey of the master `Key`; XChaCha20-Poly1305; both bound to a `Context` of the app's ids, so a moved row does not open; the app stores `Sealed { key_id, wrapped_key, content }` and limits the size (one piece, in memory) |
 | `key_ring` | envelope encryption for an app's own record layout: a ring of key-encryption keys (rotation) in a `0600` file that is never replaced, data-key wrap, value `encrypt` / `decrypt`, length-prefixed associated data; XChaCha20-Poly1305 |
 | `second_factor` | one model for TOTP, security keys and recovery codes: `Enrolled`, `Policy` (`Off` / `Optional` / `Required { since, grace }`), `decide` -> `Decision` (`Proceed`, `Challenge`, `EnrolSoon`, `EnrolNow`, `UseOtherAddress`), `may_remove` |
 | `federation` | provider sign-in rules (no protocol): `Identity::new(iss, sub)` (never the e-mail), `decide_sign_in` -> `Decision::{SignIn, CreateAccount, RefuseEmailTaken, RefuseNoAccount}` (never a link by e-mail), `may_link` (uncapped session, fresh step-up), `may_unlink` (keeps a way in), `assurance(claims, trusted, now)` -> `Assurance` (`MultiFactor` only from a trusted issuer with `amr`/`acr` and a fresh `auth_time`), then `decide_login(Login::Provider(..))` |
-| `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `CredentialStaging` / `CeremonyStaging` (recorded writes for an `async` database), `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`); several hosts: `RelyingPartySet` (one relying party per RP ID, `Credential::rp_id`) |
+| `webauthn` | feature `webauthn`: `RelyingParty` (registration and authentication ceremonies), `CredentialStore` / `CeremonyStore` traits, `MemoryStore`, `CredentialStaging` / `CeremonyStaging` (recorded writes for an `async` database), `Credential`, `UserHandle`; opt-in passwordless passkeys (`start_passkey_registration`, `start_passwordless` / `finish_passwordless`, `PasswordlessError`); several hosts: `RelyingPartySet` (one relying party per RP ID, `Credential::rp_id`); for a key list: `Credential::model_name` (AAGUID, short bundled list, data MPL-2.0), `attachment`, `transport_hints` ([decision 0005](docs/decisions/0005-credential-metadata.md)) |
 | `oidc` | feature `oidc`: OpenID Connect relying party over `openidconnect` 4: `Provider::begin` -> authorize URL (PKCE `S256`, `state`, `nonce`) and `Pending`, `finish(Pending, Callback, now, http)` -> `Verified { identity, claims, email }`, `begin_step_up` (`max_age=0`, `auth_time` under 10 min, same identity), `PendingLogins` single-use store; the app supplies the HTTP client |
 | `readiness` | `check` (one relying party) and `check_set` (a set, with key rows per RP ID) -> `Report`: RP id vs public URL host, origins (HTTPS or localhost), secrets key; `summary()` for the startup log, `reasons()` for `/auth/me` |
 | `sign_in` | the flow from the password to a full session: `Engine::password_step(Typed, Option<Found>, now)` -> `Next::{SignedIn, SecondFactor, Enrol, UseOtherAddress}`, `begin` (counts) then `finish` / `finish_enrolment`, `revoke`, `may_change_factors(SessionState, Enrolled)`; `Client` (`from_ip`, `from_trusted_header`) names the requester, `Typed::known_device` passes the account-wide failure ceiling. In memory, one server process |
@@ -85,7 +91,7 @@ assert!(hasher.verify("correct horse battery", &phc));
 Features (all default off): `qr` adds `totp::qr_svg` and `totp::qr_text` (pulls in `qrcodegen`); `webauthn` adds the
 `webauthn` module (pulls in `webauthn-rs-core`, MPL-2.0, with `p256`, `p384`, `url`, `serde`, `serde_json`; needs
 Rust 1.99.1, the crate's minimum); `oidc` adds the `oidc` module (pulls in `openidconnect` 4, MIT, without an HTTP client, with `chrono`, `serde`,
-`serde_json`; see [docs/decisions/0004](https://github.com/evocaslab/auth/blob/main/docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
+`serde_json`; see [docs/decisions/0004](docs/decisions/0004-oidc-openidconnect.md)); `axum` adds the `axum` module, the generic cookie-session glue
 for axum 0.8 (`SessionAuthority`, `resolve_session`, `require_auth`, cookie helpers; pulls in `axum`, `axum-extra`);
 `testkit` (no dependencies, for `[dev-dependencies]`) adds attack checks an app runs against its own sign-in routes:
 implement `testkit::App`, then `testkit::run(fresh_app, &Limits::default()).assert_passed()`. It probes equal answers
@@ -138,38 +144,40 @@ await fetch(url, { method: "POST", body: JSON.stringify(credential.toJSON()) });
 ```
 
 Why `webauthn-rs-core` and what the wrapper checks itself:
-[docs/decisions/0002](https://github.com/evocaslab/auth/blob/main/docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
+[docs/decisions/0002](docs/decisions/0002-webauthn-webauthn-rs-core.md). Credentials stored by 0.6.0 and older sign in
 unchanged, except Ed25519 ones and RSA keys over 8192 bits (`Error::UnsupportedCredential`: the user enrols again);
 the `webauthn` module doc says how to count and, if wanted, convert stored rows.
-Count a failed `finish_authentication` as a wrong code against `throttle::PendingStore`, as for TOTP. Show
-recovery codes when the first factor is enrolled, and call `may_remove` in the "remove a factor" handler.
+Before a code or assertion is checked, count the attempt with `throttle::PendingStore::reserve`; after a right one,
+`take` the token. Show recovery codes when the first factor is enrolled. Adding or removing a factor on a signed-in
+session needs a fresh `step_up::Grant` (the registration calls do not ask for one), and call `may_remove` in the
+"remove a factor" handler.
 
 An app reached at several hosts builds a `RelyingPartySet` (one `RelyingParty` per RP ID, never shared by
 separate apps), takes `set.for_host(host)?` for each request, stores `Credential::rp_id`, and fills
 `Enrolled` from all of `set.key_counts(..)`. An app that stores credentials runs `readiness::check_set` at
 startup, also with one relying party (`check` sees no stored rows). The `webauthn` module doc ("Several relying
-parties") has the one-time column migration and when a rollback is safe; [decision 0003](https://github.com/evocaslab/auth/blob/main/docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
+parties") has the one-time column migration and when a rollback is safe; [decision 0003](docs/decisions/0003-passkeys-on-several-hosts.md) the reasons.
 
 ## Upgrading
 
 1. Change `version` (crates.io) or `tag = "vX.Y.Z"` (git) in your `Cargo.toml`, then run
    `cargo update -p evocaslab-auth`.
-2. Read [CHANGELOG.md](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md) between the two versions, the **Migration** lines first.
+2. Read [CHANGELOG.md](CHANGELOG.md) between the two versions, the **Migration** lines first.
 3. Run your app's tests; if they fail, stay on the old version and open an issue.
 
 A fix needed in the library is a pull request here and a new patch release, rather than a `[patch]` in your app.
 
 ## Use with AI agents
 
-The repo ships one agent skill, [skills/auth/SKILL.md](https://github.com/evocaslab/auth/blob/main/skills/auth/SKILL.md): which module serves which login step,
+The repo ships one agent skill, [skills/auth/SKILL.md](skills/auth/SKILL.md): which module serves which login step,
 how to add the dependency, and the rules an app must keep around the library. It runs no scripts and fetches nothing.
 Copy the `skills/auth` folder into your agent's skills directory (for Claude Code, `.claude/skills/`) to use it; it
 targets auth 0.5 or later. The library has no CLI, so there is no `--json` contract; the API reference is
-`cargo doc --open --all-features`. This repo's own rules for agents that develop it are in [AGENTS.md](https://github.com/evocaslab/auth/blob/main/AGENTS.md).
+`cargo doc --open --all-features`. This repo's own rules for agents that develop it are in [AGENTS.md](AGENTS.md).
 
 ## Security
 
-Report a vulnerability privately, as [SECURITY.md](https://github.com/evocaslab/auth/blob/main/SECURITY.md) says; it also lists the known advisories in the
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says; it also lists the known advisories in the
 dependency tree and why they stay. The gate runs `cargo deny` over the dependencies, and GitHub code scanning and
 Dependabot watch the repo.
 
@@ -186,12 +194,15 @@ just release X.Y.Z        # maintainers: on a clean main with a green gate, tag 
 [rust-lib-release](https://github.com/evocaslab/.github#release-kit) workflow: for a `v*` tag it runs fmt, clippy and
 the tests, publishes the crate to crates.io from the environment `crates-io` while the repo variable
 `PUBLISH_CRATES` is `true` (the secret `CARGO_REGISTRY_TOKEN` while it exists, trusted publishing otherwise), then
-creates the GitHub release. `release.yml` then sets its notes to the version's `CHANGELOG.md` section
-(`scripts/release/notes.sh`), and refuses the release before publishing when there is none. For an existing tag:
+creates the GitHub release. Its notes are the version's `CHANGELOG.md` section, and a tag with none is refused before
+publishing. For an existing tag:
 `gh workflow run release.yml --ref vX.Y.Z`.
 
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
 advisory shows up without a commit.
+
+crates.io shows the short [docs/crates-io.md](docs/crates-io.md), not this file: its links must be absolute. The
+`dossier` hook checks that, and the documents listed in `dossier.yaml`.
 
 The public API is the exported items, the cargo features and the config keys. `just q-semver` checks it against the
 last tag with `cargo-semver-checks`; `just release` runs it too. Tags are never moved or deleted.
@@ -224,13 +235,13 @@ Generated from `needs.yaml` (`needs render`).
 
 Most of this code and documentation is written by AI coding agents (Claude Code and others) under the maintainer's
 direction. Changes pass the repository's automated checks before they land: tests, lints, secret and dependency scans.
-Not every line is reviewed by a person. The working rules are in [AGENTS.md](https://github.com/evocaslab/auth/blob/main/AGENTS.md).
+Not every line is reviewed by a person. The working rules are in [AGENTS.md](AGENTS.md).
 
 ## License
 
-Code, schemas and examples: licensed under either of the Apache License 2.0 ([LICENSE-APACHE](https://github.com/evocaslab/auth/blob/main/LICENSE-APACHE))
-or the MIT license ([LICENSE-MIT](https://github.com/evocaslab/auth/blob/main/LICENSE-MIT)), at your option (SPDX: `MIT OR Apache-2.0`). Documentation:
-CC BY 4.0. The name and logo are not licensed; see [TRADEMARKS.md](https://github.com/evocaslab/auth/blob/main/TRADEMARKS.md).
+Code, schemas and examples: licensed under either of the Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+or the MIT license ([LICENSE-MIT](LICENSE-MIT)), at your option (SPDX: `MIT OR Apache-2.0`). Documentation:
+CC BY 4.0. The name and logo are not licensed; see [TRADEMARKS.md](TRADEMARKS.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

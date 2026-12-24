@@ -31,6 +31,9 @@ pub enum Error {
     /// A WebAuthn ceremony or response was refused (malformed, expired, wrong origin, bad signature, replayed
     /// counter, unknown credential); the text names the check and is for logs, not for the user.
     WebAuthn(String),
+    /// A verified assertion whose signature counter did not grow: a cloned authenticator. Count it as
+    /// a failed login, and tell the account owner.
+    CounterRegression,
     /// A stored WebAuthn credential uses a key that is no longer supported (Ed25519, or RSA over 8192 bits): it
     /// never signs in, the user enrols the key again.
     UnsupportedCredential,
@@ -63,6 +66,7 @@ impl fmt::Display for Error {
             Self::Cap => f.write_str("unknown session cap"),
             Self::Email(rule) => write!(f, "invalid e-mail address: {rule}"),
             Self::WebAuthn(why) => write!(f, "webauthn refused: {why}"),
+            Self::CounterRegression => f.write_str("webauthn refused: counter did not grow"),
             Self::UnsupportedCredential => {
                 f.write_str("webauthn refused: unsupported credential, enrol it again")
             }

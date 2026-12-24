@@ -458,7 +458,7 @@ fn host_of(url: &str) -> Option<String> {
     Some(normalized_domain(host))
 }
 
-fn is_localhost(host: &str) -> bool {
+pub(crate) fn is_localhost(host: &str) -> bool {
     host == "localhost"
         || host.ends_with(".localhost")
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())

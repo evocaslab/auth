@@ -48,10 +48,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Keys a [`Throttle`] holds unless [`Throttle::with_max_keys`] says otherwise.
+const DEFAULT_MAX_KEYS: usize = 100_000;
+
 /// Sliding-window throttle: at most `max_attempts` per key within `window`.
+///
+/// Memory is bounded: it holds at most 100 000 keys ([`Throttle::with_max_keys`]). A new key that
+/// finds the table full drops a tenth of it, the keys with the fewest attempts first (the oldest of
+/// equals first), so a flood of one-off keys does not free a key that is being guessed. A dropped key
+/// starts again from zero.
 #[derive(Debug)]
 pub struct Throttle {
     max_attempts: usize,
+    max_keys: usize,
     window: Duration,
     attempts: Mutex<Attempts>,
 }
@@ -63,15 +72,41 @@ struct Attempts {
     last_sweep: Option<OffsetDateTime>,
 }
 
+/// Drop `count` keys: the ones with the fewest attempts, the longest quiet of equals first.
+fn evict(by_key: &mut HashMap<String, Vec<OffsetDateTime>>, count: usize) {
+    let rank = |times: &[OffsetDateTime]| (times.len(), times.last().copied());
+    let mut ranks: Vec<_> = by_key.values().map(|times| rank(times)).collect();
+    let mut left = count.min(ranks.len());
+    let Some(last) = left.checked_sub(1) else {
+        return;
+    };
+    let (_, &mut highest, _) = ranks.select_nth_unstable(last);
+    by_key.retain(|_, times| {
+        let dropped = left > 0 && rank(times) <= highest;
+        if dropped {
+            left -= 1;
+        }
+        !dropped
+    });
+}
+
 impl Throttle {
     /// A throttle allowing `max_attempts` per `window` per key.
     #[must_use]
     pub fn new(max_attempts: usize, window: Duration) -> Self {
         Self {
             max_attempts,
+            max_keys: DEFAULT_MAX_KEYS,
             window,
             attempts: Mutex::new(Attempts::default()),
         }
+    }
+
+    /// Hold at most `max_keys` keys (at least one) instead of 100 000.
+    #[must_use]
+    pub fn with_max_keys(mut self, max_keys: usize) -> Self {
+        self.max_keys = max_keys.max(1);
+        self
     }
 
     /// Login defaults: 10 attempts per 15 minutes per key.
@@ -80,12 +115,13 @@ impl Throttle {
         Self::new(10, Duration::minutes(15))
     }
 
-    /// Record an attempt for `key` and tell whether it is allowed. Refused attempts count too, so
-    /// hammering extends the wait.
+    /// Record an attempt for `key` and tell whether it is allowed. Only allowed attempts are
+    /// recorded: a refused one does not extend the wait, so a client that waits as told is let in and
+    /// one key never holds more than `max_attempts` entries.
     ///
     /// # Errors
     /// The time to put in `Retry-After`: until the oldest attempt in the window falls out (at least a
-    /// second).
+    /// second); it is exact, nothing else can move it earlier or later.
     pub fn check(&self, key: &str, now: OffsetDateTime) -> Result<(), Duration> {
         let mut state = lock(&self.attempts);
         let cutoff = now - self.window;
@@ -98,15 +134,16 @@ impl Throttle {
             });
             state.last_sweep = Some(now);
         }
+        if state.by_key.len() >= self.max_keys && !state.by_key.contains_key(key) {
+            // A tenth at a time, so that a flood does not scan the table for every new key.
+            let room = self.max_keys - (self.max_keys / 10).max(1);
+            let excess = state.by_key.len() - room;
+            evict(&mut state.by_key, excess);
+        }
         let times = state.by_key.entry(key.to_owned()).or_default();
         times.retain(|t| *t > cutoff);
         if times.len() >= self.max_attempts {
             let oldest = times.iter().copied().min().unwrap_or(now);
-            times.push(now);
-            // Keep the newest `max_attempts` only: hammering still extends the wait, and one client
-            // cannot grow the list.
-            let excess = times.len().saturating_sub(self.max_attempts);
-            times.drain(..excess);
             return Err((oldest + self.window - now).max(Duration::seconds(1)));
         }
         times.push(now);
@@ -126,6 +163,10 @@ impl Throttle {
     }
 
     /// Forget a key (after a successful login).
+    ///
+    /// Key rule: clear only the key that names the identity that just proved itself (client address
+    /// plus identity). Never clear a client-only key on a login: an attacker who owns one account
+    /// would log in to it between guesses at other accounts and reset the budget for all of them.
     pub fn clear(&self, key: &str) {
         lock(&self.attempts).by_key.remove(key);
     }
@@ -144,7 +185,8 @@ pub struct Pending<T> {
     pub payload: T,
     /// When it was created.
     pub created_at: OffsetDateTime,
-    /// Wrong codes so far.
+    /// Attempts counted so far: [`PendingStore::reserve`] counts one before the code is checked,
+    /// [`PendingStore::fail`] one after a wrong code.
     pub failures: u32,
 }
 
@@ -153,8 +195,13 @@ struct Entry<T> {
     pending: Pending<T>,
 }
 
-/// Pending logins by the digest of their one-time token: 5 minutes, dropped after 5 wrong codes,
-/// single use, one per owner (a new password step replaces the old entry).
+/// Pending logins by the digest of their one-time token: 5 minutes, 5 wrong codes, single use, one
+/// per owner (a new password step replaces the old entry).
+///
+/// Check a code like this, so that parallel guesses cannot pass the budget:
+/// [`PendingStore::reserve`], verify the code, and [`PendingStore::take`] when it is right. A wrong
+/// code needs no further call. [`PendingStore::peek`] only shows the challenge page: `peek`, verify,
+/// [`PendingStore::fail`] lets every request that peeked before the first `fail` guess once.
 pub struct PendingStore<T> {
     ttl: Duration,
     max_failures: u32,
@@ -190,11 +237,22 @@ impl<T> PendingStore<T> {
 
 impl<T: Clone> PendingStore<T> {
     /// Create a pending login for `owner` and return its token (the only copy; the store keeps the
-    /// digest). Replaces the owner's earlier entry and drops expired ones.
+    /// digest). Replaces the owner's earlier entry, which hands its wrong-code count on (a new
+    /// password step does not refill the budget), and drops expired ones. Once an entry spends the
+    /// budget it is gone; the account lockout ([`LockoutPolicy`]) bounds what follows.
     pub fn insert(&self, owner: &str, payload: T, now: OffsetDateTime) -> Zeroizing<String> {
         let token = Token::generate();
         let mut map = lock(&self.entries);
-        map.retain(|_, e| e.owner != owner && now - e.pending.created_at < self.ttl);
+        let mut failures = 0;
+        map.retain(|_, e| {
+            let live = now - e.pending.created_at < self.ttl;
+            // A spent entry hands nothing on: `reserve` leaves one in the map, and its count
+            // would make the new token dead on arrival.
+            if live && e.owner == owner && e.pending.failures < self.max_failures {
+                failures = e.pending.failures;
+            }
+            live && e.owner != owner
+        });
         map.insert(
             token.digest(),
             Entry {
@@ -202,21 +260,41 @@ impl<T: Clone> PendingStore<T> {
                 pending: Pending {
                     payload,
                     created_at: now,
-                    failures: 0,
+                    failures,
                 },
             },
         );
         Zeroizing::new(token.expose().to_owned())
     }
 
-    /// Look a token up without consuming it (`None`: unknown, expired or malformed).
+    /// Look a token up without consuming or counting anything (`None`: unknown, expired, malformed
+    /// or out of attempts). Not a gate for checking a code: [`PendingStore::reserve`] is.
     #[must_use]
     pub fn peek(&self, token: &str, now: OffsetDateTime) -> Option<Pending<T>> {
         let digest = Token::parse(token)?.digest();
         lock(&self.entries)
             .get(&digest)
-            .filter(|e| now - e.pending.created_at < self.ttl)
+            .filter(|e| self.is_open(e, now))
             .map(|e| e.pending.clone())
+    }
+
+    /// Count one attempt **before** the code is checked, in one step: at most `max_failures` calls
+    /// succeed for a token, however they race. Then check the code and [`PendingStore::take`] the
+    /// token if it is right (also after the last attempt); do not call [`PendingStore::fail`] as
+    /// well, it would count the attempt twice. `None`: unknown, expired, malformed or out of
+    /// attempts.
+    #[must_use]
+    pub fn reserve(&self, token: &str, now: OffsetDateTime) -> Option<Pending<T>> {
+        let digest = Token::parse(token)?.digest();
+        let mut map = lock(&self.entries);
+        let entry = map.get_mut(&digest).filter(|e| self.is_open(e, now))?;
+        entry.pending.failures += 1;
+        Some(entry.pending.clone())
+    }
+
+    /// Not expired and with an attempt left.
+    fn is_open(&self, entry: &Entry<T>, now: OffsetDateTime) -> bool {
+        now - entry.pending.created_at < self.ttl && entry.pending.failures < self.max_failures
     }
 
     /// Consume the token after a correct code.
@@ -229,7 +307,8 @@ impl<T: Clone> PendingStore<T> {
             .map(|e| e.pending)
     }
 
-    /// Count a wrong code; the entry is dropped once the budget is spent.
+    /// Count a wrong code; the entry is dropped once the budget is spent. It counts after the check,
+    /// so it does not stop parallel guesses: use [`PendingStore::reserve`].
     pub fn fail(&self, token: &str) {
         let Some(digest) = Token::parse(token).map(|t| t.digest()) else {
             return;
@@ -253,13 +332,103 @@ mod tests {
     }
 
     #[test]
-    fn hammering_does_not_grow_a_key_and_still_extends_the_wait() {
+    fn hammering_does_not_grow_a_key() {
         let t = Throttle::new(3, Duration::minutes(1));
         for second in 0..100 {
             let _refused_or_not = t.check("k", t0() + Duration::seconds(second));
         }
         assert_eq!(lock(&t.attempts).by_key["k"].len(), 3);
-        assert!(t.check("k", t0() + Duration::seconds(120)).is_err());
+    }
+
+    #[test]
+    fn retry_after_is_exact_and_a_client_waiting_that_long_is_let_in() {
+        let t = Throttle::new(2, Duration::minutes(1));
+        t.check("k", t0()).unwrap();
+        t.check("k", t0() + Duration::seconds(10)).unwrap();
+        // Refused at 20 s: the oldest attempt (0 s) falls out at 60 s, so 40 s to wait.
+        let wait = t.check("k", t0() + Duration::seconds(20)).unwrap_err();
+        assert_eq!(wait, Duration::seconds(40));
+        // Hammering while refused must not move the answer.
+        let again = t.check("k", t0() + Duration::seconds(30)).unwrap_err();
+        assert_eq!(again, Duration::seconds(30));
+        // Waiting as told succeeds: the refusals did not count against the client.
+        t.check("k", t0() + Duration::seconds(20) + wait).unwrap();
+    }
+
+    #[test]
+    fn clear_forgets_only_the_key_it_is_given() {
+        // Key rule: clear after a successful login with the key of that login (client plus identity),
+        // never with a client-only key another identity shares.
+        let t = Throttle::new(1, Duration::minutes(1));
+        t.check("client|alice", t0()).unwrap();
+        t.check("client", t0()).unwrap();
+        t.clear("client|alice");
+        assert!(t.check("client", t0() + Duration::seconds(1)).is_err());
+        assert!(t.check("client|alice", t0() + Duration::seconds(1)).is_ok());
+    }
+
+    #[test]
+    fn a_repeated_password_step_keeps_the_owners_failures() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        for _ in 0..4 {
+            store.fail(&first);
+        }
+        let second = store.insert("alice", 1, t0() + Duration::seconds(1));
+        assert_eq!(
+            store
+                .peek(&second, t0() + Duration::seconds(1))
+                .unwrap()
+                .failures,
+            4
+        );
+        store.fail(&second);
+        assert!(store.peek(&second, t0() + Duration::seconds(1)).is_none());
+        // Another owner is unaffected.
+        let other = store.insert("bob", 2, t0());
+        assert_eq!(store.peek(&other, t0()).unwrap().failures, 0);
+    }
+
+    #[test]
+    fn a_budget_spent_through_reserve_does_not_kill_the_next_token() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        for _ in 0..5 {
+            assert!(store.reserve(&first, t0()).is_some());
+        }
+        assert!(store.reserve(&first, t0()).is_none());
+        // The spent entry is still in the map; the new password step must get a usable token.
+        let second = store.insert("alice", 1, t0() + Duration::seconds(1));
+        assert_eq!(
+            store
+                .peek(&second, t0() + Duration::seconds(1))
+                .unwrap()
+                .failures,
+            0
+        );
+    }
+
+    #[test]
+    fn an_expired_earlier_entry_does_not_carry_failures() {
+        let store: PendingStore<u8> = PendingStore::new(Duration::minutes(5), 5);
+        let first = store.insert("alice", 1, t0());
+        store.fail(&first);
+        let later = t0() + Duration::minutes(6);
+        let second = store.insert("alice", 1, later);
+        assert_eq!(store.peek(&second, later).unwrap().failures, 0);
+    }
+
+    #[test]
+    fn the_key_set_is_capped_and_the_most_tried_keys_survive() {
+        let t = Throttle::new(3, Duration::minutes(1)).with_max_keys(10);
+        for _ in 0..3 {
+            t.check("attacked", t0()).unwrap();
+        }
+        for i in 0..1000 {
+            t.check(&format!("flood{i}"), t0()).unwrap();
+            assert!(t.tracked_keys() <= 10, "{}", t.tracked_keys());
+        }
+        assert!(t.check("attacked", t0()).is_err(), "still blocked");
     }
 
     #[test]

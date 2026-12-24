@@ -698,6 +698,7 @@ mod debug_tests {
 
     #[test]
     fn debug_of_next_hides_the_pending_token() {
+        // omma:ignore[rust-hardcoded-secret] made-up test value, checked to stay out of the Debug output
         let secret = "pending-token-made-up-for-the-test";
         let second: Next<u8> = Next::SecondFactor {
             pending: Zeroizing::new(secret.to_owned()),
