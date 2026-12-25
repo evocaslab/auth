@@ -16,6 +16,7 @@ struct App {
     audit: RefCell<Vec<AuditRecord>>,
     alerts: RefCell<Vec<AlertRequest>>,
     fail_delete: bool,
+    fail_enrol: bool,
     fail_audit: bool,
     fail_mail: bool,
 }
@@ -30,6 +31,9 @@ impl Factors for App {
     }
 
     fn require_enrolment(&self, user: &str) -> Result<()> {
+        if self.fail_enrol {
+            return Err(Error::Store("down".to_owned()));
+        }
         self.events.borrow_mut().push(format!("enrol {user}"));
         Ok(())
     }
@@ -89,7 +93,7 @@ fn a_reset_deletes_forces_enrolment_audits_and_alerts() {
             alerted: true
         })
     );
-    assert_eq!(*app.events.borrow(), ["delete user-9", "enrol user-9"]);
+    assert_eq!(*app.events.borrow(), ["enrol user-9", "delete user-9"]);
     assert_eq!(
         *app.audit.borrow(),
         [AuditRecord {
@@ -131,6 +135,17 @@ fn a_store_failure_stops_before_the_audit_and_the_alert() {
         Err(Error::Store("down".to_owned()))
     );
     assert!(app.audit.borrow().is_empty() && app.alerts.borrow().is_empty());
+}
+
+#[test]
+fn factors_stay_when_enrolment_cannot_be_required() {
+    let app = App {
+        fail_enrol: true,
+        ..App::default()
+    };
+    let proof = grant(now());
+    assert!(reset(&app, &app, &app, &request(Some(&proof), now())).is_err());
+    assert!(app.events.borrow().is_empty());
 }
 
 #[test]

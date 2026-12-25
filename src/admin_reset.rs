@@ -6,9 +6,10 @@
 //!
 //! 1. Refuses without a fresh step-up of the administrator ([`Refusal::StepUpRequired`]); a reset is a management
 //!    write, and management writes need a step-up.
-//! 2. [`Factors::delete_all`]: deletes every factor of the user (TOTP seed, security keys, recovery codes) and
-//!    [`Factors::require_enrolment`]: the user's next sign-in must enrol again (it is the app's `required` policy
-//!    with no grace). The app ends the user's sessions in the same call.
+//! 2. [`Factors::require_enrolment`]: the user's next sign-in must enrol again (it is the app's `required` policy
+//!    with no grace). Then [`Factors::delete_all`]: deletes every factor of the user (TOTP seed, security keys,
+//!    recovery codes), and the app ends the user's sessions in the same call. This order never leaves a user
+//!    without factors and without the duty to enrol when the store fails between the two.
 //! 3. [`Audit::record`]: who reset whom, when, how many factors. A store failure here is an error, so a reset is
 //!    never silent.
 //! 4. [`Notifier::notify`]: an alert mail request ([`MailKind::FactorChanged`]) to the user. A failure to send is
@@ -141,8 +142,8 @@ pub fn reset(
     {
         return Ok(Outcome::Refused(Refusal::StepUpRequired));
     }
-    let removed = factors.delete_all(request.target)?;
     factors.require_enrolment(request.target)?;
+    let removed = factors.delete_all(request.target)?;
     audit.record(&AuditRecord {
         actor: request.actor.to_owned(),
         target: request.target.to_owned(),

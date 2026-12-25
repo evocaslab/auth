@@ -451,9 +451,12 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         // A known device is not counted against the login and is not stopped by it: strangers cannot
         // lock the owner's device out. Everyone else is counted before the password is looked at, so
         // parallel guesses cannot pass the ceiling.
-        let login_open = typed.known_device || self.logins.check(&login, now).is_ok();
-        let open = pair_open && login_open;
+        // Only an attempt whose password will be looked at counts: one refused for its pair or its
+        // length guesses nothing, and counting it would let one client close the login for all.
         let short = typed.password.chars().count() <= MAX_PASSWORD_LEN;
+        let login_open =
+            typed.known_device || (pair_open && short && self.logins.check(&login, now).is_ok());
+        let open = pair_open && login_open;
         let known = found.and_then(|f| f.password_hash.map(|phc| (f.id, phc, f.account)));
         let (id, phc, account) = match known {
             Some((id, phc, account)) if open && short => {

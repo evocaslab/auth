@@ -413,19 +413,22 @@ impl<A: Action> Directory<A> {
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every action in `role` across the
-    /// whole organisation and may grant it at [`Scope::Org`]. Returns `false` if `role` is unknown.
+    /// whole organisation and may grant it at [`Scope::Org`]. Returns `false` if `role` is unknown,
+    /// or if `cap` refuses [`Class::Manage`]: changing who may do what is that class of work.
     #[must_use]
     pub fn may_grant_role(&self, caller: &Rights<A>, cap: Cap, role: &str) -> bool {
         let Some(actions) = self.roles.get(role) else {
             return false;
         };
-        actions
-            .iter()
-            .all(|action| caller.permits(cap, *action, None))
+        cap.allows(Class::Manage)
+            && actions
+                .iter()
+                .all(|action| caller.permits(cap, *action, None))
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every action that `assignment`
-    /// grants in its [`Scope`]. Returns `false` if the assignment's role is unknown.
+    /// grants in its [`Scope`]. Returns `false` if the assignment's role is unknown, or if `cap`
+    /// refuses [`Class::Manage`].
     #[must_use]
     pub fn may_grant_assignment(
         &self,
@@ -436,6 +439,9 @@ impl<A: Action> Directory<A> {
         let Some(actions) = self.roles.get(&assignment.role) else {
             return false;
         };
+        if !cap.allows(Class::Manage) {
+            return false;
+        }
         match &assignment.scope {
             Scope::Org => actions
                 .iter()
@@ -451,15 +457,16 @@ impl<A: Action> Directory<A> {
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every assignment in `group`.
-    /// Returns `false` if `group` is unknown.
+    /// Returns `false` if `group` is unknown, or if `cap` refuses [`Class::Manage`].
     #[must_use]
     pub fn may_change_group(&self, caller: &Rights<A>, cap: Cap, group: &str) -> bool {
         let Some(assignments) = self.groups.get(group) else {
             return false;
         };
-        assignments
-            .iter()
-            .all(|assignment| self.may_grant_assignment(caller, cap, assignment))
+        cap.allows(Class::Manage)
+            && assignments
+                .iter()
+                .all(|assignment| self.may_grant_assignment(caller, cap, assignment))
     }
 }
 
