@@ -283,6 +283,9 @@ impl<A: Action> Directory<A> {
 
     /// Define or replace a role from stored action names. Unknown names are ignored and grant
     /// nothing.
+    ///
+    /// Checks nothing about the caller. The delegation checks are necessary, not sufficient: first
+    /// check the caller's own manage action.
     pub fn define_role<I, S>(&mut self, role: impl Into<String>, action_names: I)
     where
         I: IntoIterator<Item = S>,
@@ -297,6 +300,9 @@ impl<A: Action> Directory<A> {
 
     /// Copy a [`Template`] into this directory as the role `role`. The role holds the template's
     /// actions as of now; changing the template afterwards does not change the role.
+    ///
+    /// Checks nothing about the caller. The delegation checks are necessary, not sufficient: first
+    /// check the caller's own manage action.
     pub fn copy_template(&mut self, template: &Template, role: impl Into<String>) {
         self.define_role(role, &template.actions);
     }
@@ -413,19 +419,26 @@ impl<A: Action> Directory<A> {
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every action in `role` across the
-    /// whole organisation and may grant it at [`Scope::Org`]. Returns `false` if `role` is unknown.
+    /// whole organisation and may grant it at [`Scope::Org`]. Returns `false` if `role` is unknown,
+    /// or if `cap` refuses [`Class::Manage`]: changing who may do what is that class of work.
+    ///
+    /// Necessary, not sufficient: first check the caller's own manage action.
     #[must_use]
     pub fn may_grant_role(&self, caller: &Rights<A>, cap: Cap, role: &str) -> bool {
         let Some(actions) = self.roles.get(role) else {
             return false;
         };
-        actions
-            .iter()
-            .all(|action| caller.permits(cap, *action, None))
+        cap.allows(Class::Manage)
+            && actions
+                .iter()
+                .all(|action| caller.permits(cap, *action, None))
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every action that `assignment`
-    /// grants in its [`Scope`]. Returns `false` if the assignment's role is unknown.
+    /// grants in its [`Scope`]. Returns `false` if the assignment's role is unknown, or if `cap`
+    /// refuses [`Class::Manage`].
+    ///
+    /// Necessary, not sufficient: first check the caller's own manage action.
     #[must_use]
     pub fn may_grant_assignment(
         &self,
@@ -436,6 +449,9 @@ impl<A: Action> Directory<A> {
         let Some(actions) = self.roles.get(&assignment.role) else {
             return false;
         };
+        if !cap.allows(Class::Manage) {
+            return false;
+        }
         match &assignment.scope {
             Scope::Org => actions
                 .iter()
@@ -451,15 +467,18 @@ impl<A: Action> Directory<A> {
     }
 
     /// Whether `caller`, in a session limited by `cap`, holds every assignment in `group`.
-    /// Returns `false` if `group` is unknown.
+    /// Returns `false` if `group` is unknown, or if `cap` refuses [`Class::Manage`].
+    ///
+    /// Necessary, not sufficient: first check the caller's own manage action.
     #[must_use]
     pub fn may_change_group(&self, caller: &Rights<A>, cap: Cap, group: &str) -> bool {
         let Some(assignments) = self.groups.get(group) else {
             return false;
         };
-        assignments
-            .iter()
-            .all(|assignment| self.may_grant_assignment(caller, cap, assignment))
+        cap.allows(Class::Manage)
+            && assignments
+                .iter()
+                .all(|assignment| self.may_grant_assignment(caller, cap, assignment))
     }
 }
 
@@ -587,6 +606,8 @@ impl<A: Action> Rights<A> {
 /// never an admin unless `caller` is an admin, and never a user who holds any right `caller`
 /// does not hold). Managing an account is [`Class::Manage`] work: a cap that refuses that class
 /// refuses it, an administrator's session included.
+///
+/// Necessary, not sufficient: first check the caller's own manage action.
 #[must_use]
 pub fn may_manage_user<A: Action>(
     caller: &Rights<A>,
@@ -785,6 +806,10 @@ pub mod laws {
                 if !cap.allows(Class::Manage) {
                     let target = dir.rights(&Membership::empty(), 0);
                     assert!(!may_manage_user(&rights, cap, "a", &target, "b"));
+                    assert!(
+                        !dir.may_grant_role(&rights, cap, "all"),
+                        "may_grant_role passes a cap without Manage"
+                    );
                 }
                 for action in A::ALL {
                     if !cap.allows(action.class()) {

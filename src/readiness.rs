@@ -181,7 +181,7 @@ impl Report {
 #[must_use]
 pub fn check(input: &Input<'_>) -> Report {
     let mut report = Report::default();
-    let rp_id = input.rp_id.trim().to_ascii_lowercase();
+    let rp_id = normalized_domain(input.rp_id);
     check_public_url(&mut report, input, &rp_id);
     check_origins(&mut report, input.origins, &rp_id);
     check_secrets_key(&mut report, input.secrets_key_present);
@@ -230,6 +230,12 @@ pub fn check_set(input: &SetInput<'_>) -> Report {
         let rp_id = normalized_domain(entry.rp_id);
         if rp_id.is_empty() {
             report.push(ProblemKind::RpIdNotSuffix, "an RP id is empty".to_owned());
+        }
+        if rp_id.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+            report.push(
+                ProblemKind::HostIsIpAddress,
+                format!("the RP id \"{rp_id}\" is an IP address; WebAuthn needs a domain name"),
+            );
         }
         let default = format!("https://{rp_id}");
         let fallback = [default.as_str()];
@@ -502,6 +508,42 @@ mod tests {
             ..GOOD
         };
         assert!(check(&input).is_ready());
+    }
+
+    #[test]
+    fn a_trailing_dot_on_the_rp_id_changes_nothing() {
+        let input = Input {
+            rp_id: "App.Example.com.",
+            ..GOOD
+        };
+        assert_eq!(kinds(&input), vec![]);
+    }
+
+    #[test]
+    fn a_set_entry_with_an_ip_address_is_not_ready() {
+        for (rp_id, origin) in [
+            ("192.168.1.5", "https://192.168.1.5"),
+            ("::1", "https://[::1]"),
+        ] {
+            let entries = [
+                SetEntry {
+                    rp_id: "app.example.com",
+                    origins: &[],
+                },
+                SetEntry {
+                    rp_id,
+                    origins: &[origin],
+                },
+            ];
+            let report = check_set(&SetInput {
+                entries: &entries,
+                legacy_rp_id: None,
+                public_url: GOOD.public_url,
+                secrets_key_present: true,
+                stored_rows: &[],
+            });
+            assert!(report.has(ProblemKind::HostIsIpAddress), "{rp_id}");
+        }
     }
 
     #[test]

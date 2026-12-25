@@ -81,8 +81,17 @@ fn evict(by_key: &mut HashMap<String, Vec<OffsetDateTime>>, count: usize) {
         return;
     };
     let (_, &mut highest, _) = ranks.select_nth_unstable(last);
+    // Every key ranked below `highest` goes first, then as many of its equals as are still needed: one pass
+    // in the map's order could spend the count on equals and keep a weaker key.
     by_key.retain(|_, times| {
-        let dropped = left > 0 && rank(times) <= highest;
+        let dropped = rank(times) < highest;
+        if dropped {
+            left -= 1;
+        }
+        !dropped
+    });
+    by_key.retain(|_, times| {
+        let dropped = left > 0 && rank(times) == highest;
         if dropped {
             left -= 1;
         }
@@ -429,6 +438,27 @@ mod tests {
             assert!(t.tracked_keys() <= 10, "{}", t.tracked_keys());
         }
         assert!(t.check("attacked", t0()).is_err(), "still blocked");
+    }
+
+    #[test]
+    fn a_full_table_drops_every_weaker_key_before_a_more_tried_one() {
+        let t = Throttle::new(3, Duration::minutes(1)).with_max_keys(100);
+        for i in 0..95 {
+            for _ in 0..3 {
+                t.check(&format!("blocked{i}"), t0()).unwrap();
+            }
+        }
+        for i in 0..5 {
+            t.check(&format!("once{i}"), t0()).unwrap();
+        }
+        // The table is full: the new key makes ten go, the five with one attempt first.
+        t.check("new", t0()).unwrap();
+        let state = lock(&t.attempts);
+        assert!(
+            !state.by_key.keys().any(|key| key.starts_with("once")),
+            "a key with one attempt outlived blocked ones"
+        );
+        assert_eq!(state.by_key.len(), 91);
     }
 
     #[test]

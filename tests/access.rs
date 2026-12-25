@@ -289,6 +289,14 @@ fn delegation_checks_org_and_group_and_unknown_names() {
     let admin = dir.rights(&Membership::admin(), 0);
     assert!(dir.may_grant_role(&admin, Cap::full(), "org-biller"));
     assert!(dir.may_change_group(&admin, Cap::full(), "g-org"));
+
+    // Changing who may do what is `Class::Manage` work, also for a role that only reads.
+    dir.define_role("reader", ["doc.read"]);
+    dir.define_group("g-empty", []);
+    let read_only = Cap::read_only();
+    assert!(!dir.may_grant_role(&admin, read_only, "reader"));
+    assert!(!dir.may_grant_assignment(&admin, read_only, &Assignment::org("reader")));
+    assert!(!dir.may_change_group(&admin, read_only, "g-empty"));
     assert!(may_manage_user(
         &admin,
         Cap::full(),

@@ -596,6 +596,16 @@ fn a_stranger_with_many_clients_cannot_exceed_the_ceiling() {
 }
 
 #[test]
+fn a_client_locked_out_of_a_login_uses_no_more_of_its_ceiling() {
+    let app = with_ceiling();
+    // Its own budget is far below the ceiling; hammering past it must not lock the login for others.
+    for _ in 0..CEILING * 3 {
+        assert!(app.password(&wrong_password(), &HOME).is_err());
+    }
+    assert!(app.password(&right_password(), &ELSEWHERE).is_ok());
+}
+
+#[test]
 fn successful_sign_ins_do_not_count_toward_the_ceiling() {
     let app = with_ceiling();
     for i in 0..CEILING - 1 {

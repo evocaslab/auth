@@ -16,6 +16,17 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 - `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
   key file loaded instead of being refused. Valid keys are unchanged.
+- `throttle::Throttle`: a full table could drop a key with more attempts and keep one with fewer.
+- `mail::LinkUrl::new` validates the host part of the public URL more strictly.
+- `second_factor::may_remove`: with passwordless on, a passkey row without an RP ID (it works nowhere) can be removed;
+  a blank RP ID written as a space or a dot is no longer counted as a usable key.
+- `readiness::check_set` reports an entry whose RP id is an IP address; `readiness::check` accepts an RP id with a
+  trailing dot.
+- `access::Directory::may_grant_role`, `may_grant_assignment` and `may_change_group` refuse a session cap without
+  `Class::Manage`, as `may_manage_user` does. Before, a read-only session could pass them for roles that only read.
+- `sign_in`: refused attempts no longer use up the login ceiling.
+- `admin_reset::reset` requires enrolment before it deletes the factors, so a store failure between the two never
+  leaves a user with no factors and no duty to enrol.
 
 ### Added
 
