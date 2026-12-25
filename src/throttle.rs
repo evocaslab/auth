@@ -432,6 +432,27 @@ mod tests {
     }
 
     #[test]
+    fn a_full_table_drops_every_weaker_key_before_a_more_tried_one() {
+        let t = Throttle::new(3, Duration::minutes(1)).with_max_keys(100);
+        for i in 0..95 {
+            for _ in 0..3 {
+                t.check(&format!("blocked{i}"), t0()).unwrap();
+            }
+        }
+        for i in 0..5 {
+            t.check(&format!("once{i}"), t0()).unwrap();
+        }
+        // The table is full: the new key makes ten go, the five with one attempt first.
+        t.check("new", t0()).unwrap();
+        let state = lock(&t.attempts);
+        assert!(
+            !state.by_key.keys().any(|key| key.starts_with("once")),
+            "a key with one attempt outlived blocked ones"
+        );
+        assert_eq!(state.by_key.len(), 91);
+    }
+
+    #[test]
     fn expired_keys_are_swept_once_per_window_not_on_every_call() {
         let t = Throttle::new(3, Duration::minutes(1));
         for i in 0..5 {

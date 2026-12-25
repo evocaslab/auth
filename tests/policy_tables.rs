@@ -960,6 +960,10 @@ mod mail_content {
             ("https://app.example.com", "/a b", false),
             ("https://app.example.com", "/a\"onclick=", false),
             ("https://app.example.com", "/<a>", false),
+            // The part before `@` is not the host, and a port is not a host.
+            ("http://localhost:80@evil.example", "/x", false),
+            ("https://app.example.com@evil.example", "/x", false),
+            ("https://:443", "/x", false),
         ] {
             let link = LinkUrl::new(base, route, &token);
             assert_eq!(link.is_ok(), ok, "{base} {route}");

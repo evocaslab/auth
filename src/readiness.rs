@@ -505,6 +505,42 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_dot_on_the_rp_id_changes_nothing() {
+        let input = Input {
+            rp_id: "App.Example.com.",
+            ..GOOD
+        };
+        assert_eq!(kinds(&input), vec![]);
+    }
+
+    #[test]
+    fn a_set_entry_with_an_ip_address_is_not_ready() {
+        for (rp_id, origin) in [
+            ("192.168.1.5", "https://192.168.1.5"),
+            ("::1", "https://[::1]"),
+        ] {
+            let entries = [
+                SetEntry {
+                    rp_id: "app.example.com",
+                    origins: &[],
+                },
+                SetEntry {
+                    rp_id,
+                    origins: &[origin],
+                },
+            ];
+            let report = check_set(&SetInput {
+                entries: &entries,
+                legacy_rp_id: None,
+                public_url: GOOD.public_url,
+                secrets_key_present: true,
+                stored_rows: &[],
+            });
+            assert!(report.has(ProblemKind::HostIsIpAddress), "{rp_id}");
+        }
+    }
+
+    #[test]
     fn a_lookalike_suffix_is_not_a_parent_domain() {
         let input = Input {
             rp_id: "ample.com",
