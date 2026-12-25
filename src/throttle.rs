@@ -81,8 +81,17 @@ fn evict(by_key: &mut HashMap<String, Vec<OffsetDateTime>>, count: usize) {
         return;
     };
     let (_, &mut highest, _) = ranks.select_nth_unstable(last);
+    // Every key ranked below `highest` goes first, then as many of its equals as are still needed: one pass
+    // in the map's order could spend the count on equals and keep a weaker key.
     by_key.retain(|_, times| {
-        let dropped = left > 0 && rank(times) <= highest;
+        let dropped = rank(times) < highest;
+        if dropped {
+            left -= 1;
+        }
+        !dropped
+    });
+    by_key.retain(|_, times| {
+        let dropped = left > 0 && rank(times) == highest;
         if dropped {
             left -= 1;
         }

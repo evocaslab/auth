@@ -181,7 +181,7 @@ impl Report {
 #[must_use]
 pub fn check(input: &Input<'_>) -> Report {
     let mut report = Report::default();
-    let rp_id = input.rp_id.trim().to_ascii_lowercase();
+    let rp_id = normalized_domain(input.rp_id);
     check_public_url(&mut report, input, &rp_id);
     check_origins(&mut report, input.origins, &rp_id);
     check_secrets_key(&mut report, input.secrets_key_present);
@@ -230,6 +230,12 @@ pub fn check_set(input: &SetInput<'_>) -> Report {
         let rp_id = normalized_domain(entry.rp_id);
         if rp_id.is_empty() {
             report.push(ProblemKind::RpIdNotSuffix, "an RP id is empty".to_owned());
+        }
+        if rp_id.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+            report.push(
+                ProblemKind::HostIsIpAddress,
+                format!("the RP id \"{rp_id}\" is an IP address; WebAuthn needs a domain name"),
+            );
         }
         let default = format!("https://{rp_id}");
         let fallback = [default.as_str()];

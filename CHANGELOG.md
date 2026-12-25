@@ -16,6 +16,13 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 
 - `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
   key file loaded instead of being refused. Valid keys are unchanged.
+- `throttle::Throttle`: a full table could drop a key with more attempts and keep one with fewer.
+- `mail::LinkUrl::new` refuses credentials in the public URL (`http://localhost:80@host` passed as localhost) and a
+  URL that is only a port.
+- `second_factor::may_remove`: with passwordless on, a passkey row without an RP ID (it works nowhere) can be removed;
+  a blank RP ID written as a space or a dot is no longer counted as a usable key.
+- `readiness::check_set` reports an entry whose RP id is an IP address; `readiness::check` accepts an RP id with a
+  trailing dot.
 
 ### Added
 

@@ -554,6 +554,8 @@ impl<A: Clone + Eq + Hash> Engine<A> {
     }
 
     /// The account of a live pending sign-in (to show the challenge or start an enrolment).
+    ///
+    /// Not a gate: it still answers when the attempts are spent, only [`Engine::begin`] counts and refuses them.
     #[must_use]
     pub fn pending_account(&self, pending: &str, now: OffsetDateTime) -> Option<A> {
         let digest = Token::parse(pending)?.digest();

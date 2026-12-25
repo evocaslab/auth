@@ -320,7 +320,13 @@ fn may_remove_key(
     if there.is_none() && !removed.is_empty() {
         return true;
     }
-    if factor == Factor::Passkey && enrolled.passwordless && there.is_none_or(|c| c.passkeys <= 1) {
+    // A row without an RP ID is on no address, so it is no passkey that passwordless keeps.
+    let blank_entry = removed.is_empty() && there.is_some();
+    if factor == Factor::Passkey
+        && enrolled.passwordless
+        && !blank_entry
+        && there.is_none_or(|c| c.passkeys <= 1)
+    {
         return false;
     }
     if !matches!(policy, Policy::Required { .. }) {
@@ -330,10 +336,9 @@ fn may_remove_key(
     let usable: usize = key
         .counts
         .iter()
-        .filter(|c| !c.rp_id.is_empty())
+        .filter(|c| !normalized_domain(c.rp_id).is_empty())
         .map(|c| c.keys)
         .sum();
-    let blank_entry = removed.is_empty() && there.is_some();
     usize::from(enrolled.totp) + usable.saturating_sub(usize::from(!blank_entry)) > 0
 }
 

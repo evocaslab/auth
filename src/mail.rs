@@ -125,21 +125,30 @@ impl LinkUrl {
     /// # Errors
     ///
     /// [`Error::Mail`] when `public_base` is not `https://` (plain `http://` only for `localhost`
-    /// and `127.0.0.1`), has no host, or either part holds a query, a fragment, white space, a
+    /// and `127.0.0.1`), has no host or holds credentials (`@` before the path), or either part holds a query, a fragment, white space, a
     /// control character, a quote, `<`, `>` or `\`.
     pub fn new(public_base: &str, route: &str, token: &Token) -> Result<Self> {
-        let host = if let Some(rest) = public_base.strip_prefix("https://") {
-            rest
+        let (rest, plain) = if let Some(rest) = public_base.strip_prefix("https://") {
+            (rest, false)
         } else if let Some(rest) = public_base.strip_prefix("http://") {
-            let host = rest.split(['/', ':']).next().unwrap_or_default();
-            if host != "localhost" && host != "127.0.0.1" {
-                return Err(Error::Mail("the public URL must be https"));
-            }
-            rest
+            (rest, true)
         } else {
             return Err(Error::Mail("the public URL must be https"));
         };
-        if host.is_empty() || host.starts_with('/') {
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.contains('@') {
+            return Err(Error::Mail("the public URL must not hold credentials"));
+        }
+        // A bracketed IPv6 literal holds colons, and is never one of the plain `http://` hosts.
+        let host = if authority.starts_with('[') {
+            authority
+        } else {
+            authority.split(':').next().unwrap_or_default()
+        };
+        if plain && host != "localhost" && host != "127.0.0.1" {
+            return Err(Error::Mail("the public URL must be https"));
+        }
+        if host.is_empty() {
             return Err(Error::Mail("the public URL has no host"));
         }
         if !url_safe(public_base) || !url_safe(route) {
