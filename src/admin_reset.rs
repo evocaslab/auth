@@ -9,7 +9,9 @@
 //! 2. [`Factors::require_enrolment`]: the user's next sign-in must enrol again (it is the app's `required` policy
 //!    with no grace). Then [`Factors::delete_all`]: deletes every factor of the user (TOTP seed, security keys,
 //!    recovery codes), and the app ends the user's sessions in the same call. This order never leaves a user
-//!    without factors and without the duty to enrol when the store fails between the two.
+//!    without factors and without the duty to enrol when the store fails between the two. So
+//!    [`Factors::delete_all`] must not clear what [`Factors::require_enrolment`] set, and after a failed
+//!    [`Factors::delete_all`] the administrator runs the reset again.
 //! 3. [`Audit::record`]: who reset whom, when, how many factors. A store failure here is an error, so a reset is
 //!    never silent.
 //! 4. [`Notifier::notify`]: an alert mail request ([`MailKind::FactorChanged`]) to the user. A failure to send is
@@ -28,7 +30,8 @@ use crate::step_up::Grant;
 
 /// The factor store of the app, for one user.
 pub trait Factors {
-    /// Delete every factor of `user` and end their sessions; the number of factors deleted.
+    /// Delete every factor of `user` and end their sessions; the number of factors deleted. Must not
+    /// clear what [`Factors::require_enrolment`] set.
     ///
     /// # Errors
     /// [`Error::Store`] when the store fails; nothing is audited then.

@@ -451,8 +451,8 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         // A known device is not counted against the login and is not stopped by it: strangers cannot
         // lock the owner's device out. Everyone else is counted before the password is looked at, so
         // parallel guesses cannot pass the ceiling.
-        // Only an attempt whose password will be looked at counts: one refused for its pair or its
-        // length guesses nothing, and counting it would let one client close the login for all.
+        // Only an attempt whose password will be looked at counts: refused attempts no longer use up
+        // the login ceiling.
         let short = typed.password.chars().count() <= MAX_PASSWORD_LEN;
         let login_open =
             typed.known_device || (pair_open && short && self.logins.check(&login, now).is_ok());

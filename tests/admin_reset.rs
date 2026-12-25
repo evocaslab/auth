@@ -146,6 +146,7 @@ fn a_store_failure_stops_before_the_audit_and_the_alert() {
         reset(&app, &app, &app, &request(Some(&proof), now())),
         Err(Error::Store("down".to_owned()))
     );
+    assert_eq!(*app.events.borrow(), ["enrol user-9"]);
     assert!(app.audit.borrow().is_empty() && app.alerts.borrow().is_empty());
 }
 

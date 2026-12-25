@@ -255,6 +255,9 @@ pub const fn may_offer_email_sign_in(policy: Policy) -> bool {
 /// `enrolled` is the state *before* the removal; for WebAuthn and Passkey the call removes one
 /// credential. With several relying parties pass `key` for those two: the removed key may belong to
 /// another address than the current one. `None` means it is one of `enrolled.webauthn`.
+///
+/// An app with one relying party passes `key` too for a row without an RP ID (a blank `rp_id`, with
+/// its entry in `counts`); with `None` such a row is guarded like a usable key.
 #[must_use]
 pub fn may_remove(
     policy: Policy,
