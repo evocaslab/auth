@@ -1,4 +1,4 @@
-//! The admin reset of 2FA: step-up required, factors deleted, enrolment forced, one audit record, one alert.
+//! The admin reset of 2FA: step-up required, enrolment forced, factors deleted, one audit record, one alert.
 
 use std::cell::RefCell;
 
@@ -10,20 +10,35 @@ use auth::step_up::{Grant, Method};
 use auth::{Error, Result};
 use time::{Duration, OffsetDateTime};
 
+/// The call of the app that answers with an error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    Delete,
+    Enrol,
+    Audit,
+    Mail,
+}
+
 #[derive(Default)]
 struct App {
     events: RefCell<Vec<String>>,
     audit: RefCell<Vec<AuditRecord>>,
     alerts: RefCell<Vec<AlertRequest>>,
-    fail_delete: bool,
-    fail_enrol: bool,
-    fail_audit: bool,
-    fail_mail: bool,
+    broken: Option<Broken>,
+}
+
+impl App {
+    fn broken(broken: Broken) -> Self {
+        Self {
+            broken: Some(broken),
+            ..Self::default()
+        }
+    }
 }
 
 impl Factors for App {
     fn delete_all(&self, user: &str) -> Result<usize> {
-        if self.fail_delete {
+        if self.broken == Some(Broken::Delete) {
             return Err(Error::Store("down".to_owned()));
         }
         self.events.borrow_mut().push(format!("delete {user}"));
@@ -31,7 +46,7 @@ impl Factors for App {
     }
 
     fn require_enrolment(&self, user: &str) -> Result<()> {
-        if self.fail_enrol {
+        if self.broken == Some(Broken::Enrol) {
             return Err(Error::Store("down".to_owned()));
         }
         self.events.borrow_mut().push(format!("enrol {user}"));
@@ -41,7 +56,7 @@ impl Factors for App {
 
 impl Audit for App {
     fn record(&self, record: &AuditRecord) -> Result<()> {
-        if self.fail_audit {
+        if self.broken == Some(Broken::Audit) {
             return Err(Error::Store("log down".to_owned()));
         }
         self.audit.borrow_mut().push(record.clone());
@@ -51,7 +66,7 @@ impl Audit for App {
 
 impl Notifier for App {
     fn notify(&self, request: &AlertRequest) -> Result<()> {
-        if self.fail_mail {
+        if self.broken == Some(Broken::Mail) {
             return Err(Error::Mail("queue down"));
         }
         self.alerts.borrow_mut().push(request.clone());
@@ -125,10 +140,7 @@ fn no_step_up_or_a_stale_one_changes_nothing() {
 
 #[test]
 fn a_store_failure_stops_before_the_audit_and_the_alert() {
-    let app = App {
-        fail_delete: true,
-        ..App::default()
-    };
+    let app = App::broken(Broken::Delete);
     let proof = grant(now());
     assert_eq!(
         reset(&app, &app, &app, &request(Some(&proof), now())),
@@ -139,10 +151,7 @@ fn a_store_failure_stops_before_the_audit_and_the_alert() {
 
 #[test]
 fn factors_stay_when_enrolment_cannot_be_required() {
-    let app = App {
-        fail_enrol: true,
-        ..App::default()
-    };
+    let app = App::broken(Broken::Enrol);
     let proof = grant(now());
     assert!(reset(&app, &app, &app, &request(Some(&proof), now())).is_err());
     assert!(app.events.borrow().is_empty());
@@ -150,10 +159,7 @@ fn factors_stay_when_enrolment_cannot_be_required() {
 
 #[test]
 fn an_audit_failure_is_an_error_and_sends_no_alert() {
-    let app = App {
-        fail_audit: true,
-        ..App::default()
-    };
+    let app = App::broken(Broken::Audit);
     let proof = grant(now());
     assert!(reset(&app, &app, &app, &request(Some(&proof), now())).is_err());
     assert!(app.alerts.borrow().is_empty());
@@ -161,10 +167,7 @@ fn an_audit_failure_is_an_error_and_sends_no_alert() {
 
 #[test]
 fn a_mail_failure_is_reported_and_does_not_undo_the_reset() {
-    let app = App {
-        fail_mail: true,
-        ..App::default()
-    };
+    let app = App::broken(Broken::Mail);
     let proof = grant(now());
     let out = reset(&app, &app, &app, &request(Some(&proof), now())).expect("runs");
     assert_eq!(
