@@ -12,6 +12,7 @@
 # Pass records live in the shared git dir (<git-common-dir>/quality-passed/<tree>), so a pass from
 # any worktree counts in all of them.
 set -euo pipefail
+shopt -s inherit_errexit 2>/dev/null || true # `set -e` inside `$(...)` too; bash 3.2 (macOS) lacks it
 
 mode="${1:-full}"
 root="$(git rev-parse --show-toplevel)"

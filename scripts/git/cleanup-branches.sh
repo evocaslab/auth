@@ -36,7 +36,7 @@ run git worktree prune
 in_worktree="$(git worktree list --porcelain | sed -n 's#^branch refs/heads/##p')"
 
 is_in_worktree() {
-    printf '%s\n' "${in_worktree}" | grep -qxF -- "$1"
+    grep -qxF -- "$1" <<<"${in_worktree}"
 }
 
 echo "Merged into origin/main:"
