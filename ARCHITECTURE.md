@@ -107,6 +107,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
 | `tests/session_cap.rs` | the cap's laws, one test each, over every cap and class |
+| `tests/risk.rs` | the risk rule table and its properties over every case: signals never lower the demand |
 | `tests/access.rs` | feature `access`: the six `access::laws` over a sample `Action` catalogue, plus admin/cap and cycle checks |
 | `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
 | `tests/secret_ring.rs` | master-key ring: unknown id, old key decrypts, rotation round trip, redacted `Debug` |
