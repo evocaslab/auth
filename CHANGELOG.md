@@ -6,6 +6,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added: risk-based step-up
+
+- `risk::assess(Observed, hints, Limits, now)` answers how much proof a request asks for, and `risk::methods` which
+  step-up methods to offer. Signals only raise the demand; only a fresh `step_up::Grant` satisfies it.
+
 ### Changed: device cookie rotation and more alerts
 
 - `device::rotate` gives a known device a new cookie, so a stolen copy of the old one stops being `Known`.
