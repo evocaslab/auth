@@ -309,15 +309,10 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
                 )),
             ],
         ),
-        MailKind::SignIn => {
-            let code = context
-                .code
-                .ok_or(Error::Mail("a sign-in mail needs its code"))?;
-            (
-                format!("Sign in to {app}"),
-                sign_in_blocks(&app, &valid, code),
-            )
-        }
+        MailKind::SignIn => (
+            format!("Sign in to {app}"),
+            sign_in_blocks(&app, &valid, context.code)?,
+        ),
         MailKind::Invite => (
             format!("You are invited to {app}"),
             invite_blocks(&app, &valid, detail.as_deref()),
@@ -385,8 +380,9 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
 }
 
 /// The body of a sign-in mail: the link and the code for another device.
-fn sign_in_blocks(app: &str, valid: &str, code: &Code) -> Vec<Block> {
-    vec![
+fn sign_in_blocks(app: &str, valid: &str, code: Option<&Code>) -> Result<Vec<Block>> {
+    let code = code.ok_or(Error::Mail("a sign-in mail needs its code"))?;
+    Ok(vec![
         Block::Para(format!(
             "To sign in to {app}, open the link in the browser where you asked and press the button."
         )),
@@ -399,7 +395,7 @@ fn sign_in_blocks(app: &str, valid: &str, code: &Code) -> Vec<Block> {
         Block::Para(format!(
             "The link and the code work once, for {valid}. If you did not ask to sign in, ignore this mail: the link alone does not open your account."
         )),
-    ]
+    ])
 }
 
 /// The body of an invitation; `who` is the app's line naming the inviter.
