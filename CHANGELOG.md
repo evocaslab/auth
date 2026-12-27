@@ -6,6 +6,14 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Changed: `prompt=login` in the provider step-up
+
+- `oidc::Provider::begin_step_up` sends `prompt=login` next to `max_age=0`, so a broker asks the provider behind it
+  again (Keycloak's SAML broker sends `ForceAuthn` for `prompt=login` only). The docs say what `auth_time` means
+  behind a broker.
+- __Migration__: nothing for most issuers. If yours refuses `prompt=login`, build the provider with
+  `.step_up_prompt_login(false)`.
+
 ### Added: logo
 
 - A logo (a letter mark in the family colours), favicon and icon files, built from `brand/brand.yaml`.

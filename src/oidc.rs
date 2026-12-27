@@ -17,9 +17,14 @@
 //! 2. On the callback the app takes the pending value out of its store (single use: [`PendingLogins::take`]
 //!    removes it) and calls [`Provider::finish`] with it. `finish` takes the value by move, so a login
 //!    cannot be finished twice.
-//! 3. [`Provider::begin_step_up`] is the same flow with `max_age=0` for an already linked identity;
-//!    [`Provider::finish`] then accepts only an `auth_time` less than [`STEP_UP_MAX_AGE`] old and only the
-//!    same `iss` and `sub`.
+//! 3. [`Provider::begin_step_up`] is the same flow with `max_age=0` and `prompt=login` for an already
+//!    linked identity; [`Provider::finish`] then accepts only an `auth_time` less than [`STEP_UP_MAX_AGE`]
+//!    old and only the same `iss` and `sub`.
+//!
+//! Behind a broker (an issuer that signs people in at another provider, for example over SAML),
+//! `auth_time` may be the time the broker got the answer, not the time the person proved themselves,
+//! and the parameters travel through the browser. Treat such a step-up as weak: for managing roles,
+//! factors or keys, ask for a factor of the app.
 //!
 //! Checks in `finish` (each has a test in `tests/oidc.rs`, none is switchable):
 //!
@@ -62,10 +67,10 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
 use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
-    CoreClientAuthMethod, CoreGrantType, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
-    CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType,
-    CoreSubjectIdentifierType,
+    CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreClaimName, CoreClaimType,
+    CoreClient, CoreClientAuthMethod, CoreGrantType, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
+    CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType,
 };
 use openidconnect::url::Url;
 use openidconnect::{
@@ -176,7 +181,8 @@ impl std::error::Error for Error {}
 enum Purpose {
     /// A sign-in or link: any identity of the issuer.
     Login,
-    /// A step-up of this identity: `max_age=0`, a fresh `auth_time`, the same `iss` and `sub`.
+    /// A step-up of this identity: `max_age=0` and `prompt=login`, a fresh `auth_time`, the same `iss`
+    /// and `sub`.
     StepUp { iss: String, sub: String },
 }
 
@@ -305,6 +311,7 @@ pub struct Provider {
     client: Client,
     issuer: String,
     require_callback_iss: bool,
+    step_up_prompt_login: bool,
 }
 
 impl fmt::Debug for Provider {
@@ -366,7 +373,18 @@ impl Provider {
             client,
             issuer,
             require_callback_iss,
+            step_up_prompt_login: true,
         })
+    }
+
+    /// Whether [`Provider::begin_step_up`] also sends `prompt=login` next to `max_age=0` (on by
+    /// default). Turn it off only for an issuer that refuses the parameter. A broker may forward only
+    /// `prompt=login` to the provider behind it (Keycloak's SAML broker sets `ForceAuthn` for it, not for
+    /// `max_age=0`).
+    #[must_use]
+    pub fn step_up_prompt_login(mut self, send: bool) -> Self {
+        self.step_up_prompt_login = send;
+        self
     }
 
     /// Whether to refuse a callback without the `iss` parameter of RFC 9207. The default follows the
@@ -395,6 +413,9 @@ impl Provider {
             .set_pkce_challenge(challenge);
         if matches!(purpose, Purpose::StepUp { .. }) {
             request = request.set_max_age(StdDuration::ZERO);
+            if self.step_up_prompt_login {
+                request = request.add_prompt(CoreAuthPrompt::Login);
+            }
         }
         let (url, state, nonce) = request.url();
         let pending = Pending {
@@ -415,8 +436,9 @@ impl Provider {
         self.start(Purpose::Login, now)
     }
 
-    /// Start a step-up for an identity of this issuer: like [`Provider::begin`] with `max_age=0`. The
-    /// finished login must be this identity with an `auth_time` under [`STEP_UP_MAX_AGE`] old.
+    /// Start a step-up for an identity of this issuer: like [`Provider::begin`] with `max_age=0` and
+    /// `prompt=login` (see [`Provider::step_up_prompt_login`]). The finished login must be this identity
+    /// with an `auth_time` under [`STEP_UP_MAX_AGE`] old.
     #[must_use]
     pub fn begin_step_up(&self, identity: &Identity, now: OffsetDateTime) -> (Url, Pending) {
         self.start(
