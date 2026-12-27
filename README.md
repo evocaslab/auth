@@ -107,6 +107,10 @@ app's `Action` catalogue, with delegation checks and the `access::laws` test kit
 More in `examples/` (`cargo run --example login`, `cargo run --example second_factor --features webauthn`) and
 `cargo doc --open`.
 
+With `email_link`, one rule is the app's to keep, because the app stores the rows: when a password is changed or reset,
+end the account's unspent `Reset` and `SignIn` links and any pending change of its e-mail address in the same
+transaction. When a new address is confirmed, end the links mailed to the old one.
+
 With `oidc`, two rules are the app's to keep:
 
 - The HTTP client it passes must not follow redirects.
