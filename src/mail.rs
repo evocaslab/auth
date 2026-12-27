@@ -2,8 +2,9 @@
 //! alert says to the user. The library stays network-free: [`render`] gives plain strings
 //! ([`Rendered`]), and the app hands them to its mail sender (`docs/design/email-sending.md`).
 //!
-//! - [`MailKind`]: `VerifyEmail`, `Reset`, `SignIn`, `Invite` (the link purposes), `FactorChanged`
-//!   and `NewDevice` (alerts with a "this was not me" link, [`crate::email_link::Purpose::RevokeAll`]).
+//! - [`MailKind`]: `VerifyEmail`, `Reset`, `SignIn`, `Invite` (the link purposes), and the alerts
+//!   `FactorChanged`, `NewDevice`, `SecondFactorFailed`, `PasswordChanged`, `EmailChanged` and
+//!   `ProviderLinksChanged` (with a "this was not me" link, [`crate::email_link::Purpose::RevokeAll`]).
 //! - [`LinkUrl`]: the configured public base URL, the route, and the token in the fragment
 //!   (`#token=`), so the token reaches no server log. `Debug` and `Display` redact the token; only
 //!   [`LinkUrl::expose`] gives the full text, and only [`render`] calls it.
@@ -14,7 +15,7 @@
 //! # What the app does
 //!
 //! - Build the [`LinkUrl`] from its configured public URL, never from the request's `Host`.
-//! - For `FactorChanged` and `NewDevice`, link a fresh `RevokeAll` link.
+//! - For every alert, link a fresh `RevokeAll` link.
 //! - Keep [`Rendered`] out of logs: its `Debug` and `Display` show the subject only; wipe the body
 //!   from the outbox once it is sent.
 //! - Turn off the provider's click tracking: it rewrites the link through the provider's host.
@@ -74,17 +75,31 @@ pub enum MailKind {
     FactorChanged,
     /// A successful sign-in from a new browser; links a "this was not me" link.
     NewDevice,
+    /// The password was right and the second factor failed, from a new browser
+    /// ([`crate::device::Attempt::SecondFactorFailed`]); links a "this was not me" link.
+    SecondFactorFailed,
+    /// The password was changed; links a "this was not me" link.
+    PasswordChanged,
+    /// The account's address was changed (send it to the old address too); links a "this was not me"
+    /// link.
+    EmailChanged,
+    /// A provider was linked or unlinked; links a "this was not me" link.
+    ProviderLinksChanged,
 }
 
 impl MailKind {
     /// Every kind.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::VerifyEmail,
         Self::Reset,
         Self::SignIn,
         Self::Invite,
         Self::FactorChanged,
         Self::NewDevice,
+        Self::SecondFactorFailed,
+        Self::PasswordChanged,
+        Self::EmailChanged,
+        Self::ProviderLinksChanged,
     ];
 
     /// The purpose of the link this mail carries: the alerts carry [`Purpose::RevokeAll`].
@@ -95,7 +110,12 @@ impl MailKind {
             Self::Reset => Purpose::Reset,
             Self::SignIn => Purpose::SignIn,
             Self::Invite => Purpose::Invite,
-            Self::FactorChanged | Self::NewDevice => Purpose::RevokeAll,
+            Self::FactorChanged
+            | Self::NewDevice
+            | Self::SecondFactorFailed
+            | Self::PasswordChanged
+            | Self::EmailChanged
+            | Self::ProviderLinksChanged => Purpose::RevokeAll,
         }
     }
 }
@@ -337,6 +357,40 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
             format!("New sign-in to your {app} account"),
             alert_blocks(
                 format!("Your account at {app} was signed in to from a new browser."),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::SecondFactorFailed => (
+            format!("A sign-in to your {app} account was stopped"),
+            alert_blocks(
+                format!(
+                    "Someone typed the right password of your account at {app} in a new browser and did not pass the second step."
+                ),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::PasswordChanged => (
+            format!("The password of your {app} account changed"),
+            alert_blocks(
+                format!("The password of your account at {app} was changed."),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::EmailChanged => (
+            format!("The e-mail address of your {app} account changed"),
+            alert_blocks(
+                format!("The e-mail address of your account at {app} was changed."),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::ProviderLinksChanged => (
+            format!("A linked sign-in of your {app} account changed"),
+            alert_blocks(
+                format!("A sign-in provider was linked to or removed from your account at {app}."),
                 detail,
                 &valid,
             ),

@@ -800,8 +800,56 @@ fn device_alert_table() {
         (Attempt::Failed, Seen::Known, false),
         (Attempt::Failed, Seen::New, false),
         (Attempt::Failed, Seen::Missing, false),
+        (Attempt::SecondFactorFailed, Seen::Known, false),
+        (Attempt::SecondFactorFailed, Seen::New, true),
+        (Attempt::SecondFactorFailed, Seen::Missing, true),
     ] {
         assert_eq!(device::alert(attempt, seen), want, "{attempt:?} {seen:?}");
+    }
+}
+
+#[test]
+fn device_rotation_replaces_the_cookie_and_keeps_the_first_sign_in() {
+    let first = at(1_800_000_000);
+    let now = at(1_900_000_000);
+    let own = device::issue(first);
+    let rows = [device::issue(first).known, own.known.clone()];
+    let rotation = device::rotate(&rows, Some(own.cookie.expose()), now).expect("a known device");
+    assert_eq!(rotation.index, 1);
+    assert_eq!(rotation.issued.known.first_seen, first);
+    assert_eq!(rotation.issued.known.last_seen, now);
+    let after = [rows[0].clone(), rotation.issued.known.clone()];
+    assert_eq!(
+        device::classify(&after, Some(own.cookie.expose()), now),
+        Seen::New
+    );
+    assert_eq!(
+        device::classify(&after, Some(rotation.issued.cookie.expose()), now),
+        Seen::Known
+    );
+}
+
+#[test]
+fn device_rotation_refuses_what_is_not_a_known_device() {
+    let now = at(1_900_000_000);
+    let own = device::issue(at(1_800_000_000));
+    let stranger = device::issue(at(1_800_000_000));
+    let forgotten = KnownDevice {
+        last_seen: now - FORGET_AFTER,
+        ..own.known.clone()
+    };
+    for (rows, received) in [
+        (vec![forgotten], Some(own.cookie.expose())),
+        (vec![own.known.clone()], Some(stranger.cookie.expose())),
+        (vec![own.known.clone()], Some("abc")),
+        (vec![own.known.clone()], Some("")),
+        (vec![own.known.clone()], None),
+        (vec![], Some(own.cookie.expose())),
+    ] {
+        assert!(
+            device::rotate(&rows, received, now).is_none(),
+            "{received:?}"
+        );
     }
 }
 
