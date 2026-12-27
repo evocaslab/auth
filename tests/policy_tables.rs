@@ -811,7 +811,8 @@ fn device_alert_table() {
 #[test]
 fn device_rotation_replaces_the_cookie_and_keeps_the_first_sign_in() {
     let first = at(1_800_000_000);
-    let now = at(1_900_000_000);
+    // About 115 days later: well inside `FORGET_AFTER`.
+    let now = at(1_810_000_000);
     let own = device::issue(first);
     let rows = [device::issue(first).known, own.known.clone()];
     let rotation = device::rotate(&rows, Some(own.cookie.expose()), now).expect("a known device");
@@ -831,7 +832,8 @@ fn device_rotation_replaces_the_cookie_and_keeps_the_first_sign_in() {
 
 #[test]
 fn device_rotation_refuses_what_is_not_a_known_device() {
-    let now = at(1_900_000_000);
+    // The rows are recent here, so each case is refused for its own reason.
+    let now = at(1_810_000_000);
     let own = device::issue(at(1_800_000_000));
     let stranger = device::issue(at(1_800_000_000));
     let forgotten = KnownDevice {
