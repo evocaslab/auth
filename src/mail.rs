@@ -315,35 +315,12 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
                 .ok_or(Error::Mail("a sign-in mail needs its code"))?;
             (
                 format!("Sign in to {app}"),
-                vec![
-                    Block::Para(format!(
-                        "To sign in to {app}, open the link in the browser where you asked and press the button."
-                    )),
-                    Block::Link("Sign in"),
-                    Block::Para(
-                        "Reading this mail on another device? Your code is below: type it on the device where you asked."
-                            .to_owned(),
-                    ),
-                    Block::Code(code.expose().to_owned()),
-                    Block::Para(format!(
-                        "The link and the code work once, for {valid}. If you did not ask to sign in, ignore this mail: the link alone does not open your account."
-                    )),
-                ],
+                sign_in_blocks(&app, &valid, code),
             )
         }
         MailKind::Invite => (
             format!("You are invited to {app}"),
-            vec![
-                Block::Para(match &detail {
-                    Some(who) => format!("{who} invited you to {app}."),
-                    None => format!("You are invited to {app}."),
-                }),
-                Block::Para("To accept, open the link and press the button.".to_owned()),
-                Block::Link("Accept the invitation"),
-                Block::Para(format!(
-                    "The link works once, for {valid}. If you do not know {app}, ignore this mail."
-                )),
-            ],
+            invite_blocks(&app, &valid, detail.as_deref()),
         ),
         MailKind::FactorChanged => (
             format!("A sign-in factor of your {app} account changed"),
@@ -405,6 +382,39 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
         text: text_part(&blocks, context.link),
         html: html_part(&blocks, context.link),
     })
+}
+
+/// The body of a sign-in mail: the link and the code for another device.
+fn sign_in_blocks(app: &str, valid: &str, code: &Code) -> Vec<Block> {
+    vec![
+        Block::Para(format!(
+            "To sign in to {app}, open the link in the browser where you asked and press the button."
+        )),
+        Block::Link("Sign in"),
+        Block::Para(
+            "Reading this mail on another device? Your code is below: type it on the device where you asked."
+                .to_owned(),
+        ),
+        Block::Code(code.expose().to_owned()),
+        Block::Para(format!(
+            "The link and the code work once, for {valid}. If you did not ask to sign in, ignore this mail: the link alone does not open your account."
+        )),
+    ]
+}
+
+/// The body of an invitation; `who` is the app's line naming the inviter.
+fn invite_blocks(app: &str, valid: &str, who: Option<&str>) -> Vec<Block> {
+    vec![
+        Block::Para(match who {
+            Some(who) => format!("{who} invited you to {app}."),
+            None => format!("You are invited to {app}."),
+        }),
+        Block::Para("To accept, open the link and press the button.".to_owned()),
+        Block::Link("Accept the invitation"),
+        Block::Para(format!(
+            "The link works once, for {valid}. If you do not know {app}, ignore this mail."
+        )),
+    ]
 }
 
 /// The body of an alert: what happened, the app's detail line, and the "this was not me" link.
