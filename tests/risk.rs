@@ -13,11 +13,11 @@ fn now() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid")
 }
 
-fn times(age: Duration) -> Option<Times> {
-    Some(Times {
+fn times(age: Duration) -> Times {
+    Times {
         created_at: now() - age,
         last_seen: now(),
-    })
+    }
 }
 
 fn grant(method: Method, age: Duration) -> Grant {
@@ -39,7 +39,7 @@ fn hint(age: Duration) -> Hint {
 fn calm(class: Class) -> Observed<'static> {
     Observed {
         class,
-        times: times(Duration::hours(1)),
+        times: Some(times(Duration::hours(1))),
         grant: None,
         device: SessionDevice::Same,
         failed_second_steps: Some(0),
@@ -67,12 +67,12 @@ fn the_rule_table() {
     let raised = [Pass, Up, Up, Strong];
     row(|_| {}, &[], [Pass, Pass, Pass, Up]);
     row(
-        |s| s.times = times(Duration::hours(12) + Duration::seconds(1)),
+        |s| s.times = Some(times(Duration::hours(12) + Duration::seconds(1))),
         &[],
         [Pass, Up, Up, Up],
     );
     row(
-        |s| s.times = times(Duration::hours(12)),
+        |s| s.times = Some(times(Duration::hours(12))),
         &[],
         [Pass, Pass, Pass, Up],
     );
@@ -92,7 +92,11 @@ fn the_rule_table() {
         [Up, Strong, Strong, Again],
     );
     row(|s| s.times = None, &[], [Again; 4]);
-    row(|s| s.times = times(-Duration::seconds(1)), &[], [Again; 4]);
+    row(
+        |s| s.times = Some(times(-Duration::seconds(1))),
+        &[],
+        [Again; 4],
+    );
 }
 
 #[test]
@@ -153,7 +157,11 @@ fn all_cases(grants: &[Grant]) -> Vec<Observed<'_>> {
         .chain(grants.iter().map(Some))
         .collect();
     for class in Class::ALL {
-        for times in [times(Duration::ZERO), times(Duration::days(2)), None] {
+        for times in [
+            Some(times(Duration::ZERO)),
+            Some(times(Duration::days(2))),
+            None,
+        ] {
             for &grant in &grants {
                 for device in [
                     SessionDevice::Same,
@@ -288,9 +296,12 @@ fn methods_never_offer_the_password_for_a_strong_step_up() {
     assert_eq!(methods(Demand::StepUp, &all), all);
     assert_eq!(methods(Demand::StrongStepUp, &all), [Passkey]);
     assert_eq!(methods(Demand::StrongStepUp, &[Password, Totp]), [Totp]);
-    assert!(methods(Demand::StrongStepUp, &[Password]).is_empty());
+    assert_eq!(
+        methods(Demand::StrongStepUp, &[Password]),
+        Vec::<Method>::new()
+    );
     for demand in [Demand::None, Demand::SignInAgain] {
-        assert!(methods(demand, &all).is_empty());
+        assert_eq!(methods(demand, &all), Vec::<Method>::new());
     }
-    assert!(methods(Demand::StepUp, &[]).is_empty());
+    assert_eq!(methods(Demand::StepUp, &[]), Vec::<Method>::new());
 }
