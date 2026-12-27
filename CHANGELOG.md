@@ -6,6 +6,16 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Changed: device cookie rotation and more alerts
+
+- `device::rotate` gives a known device a new cookie, so a stolen copy of the old one stops being `Known`.
+- `device::Attempt::SecondFactorFailed`: a right password with a failed second factor from a new browser alerts.
+- New alert mails: `MailKind::{SecondFactorFailed, PasswordChanged, EmailChanged, ProviderLinksChanged}`, each with a
+  `RevokeAll` link. The `device` docs now ask for a per-account cookie name, a row cap, and deleting the device rows
+  on `AllSessionsRevoked`.
+- __Migration__: `device::Attempt` is now `non_exhaustive` (add a `_` arm to a `match`); `MailKind::ALL` has ten
+  entries.
+
 ### Changed: `prompt=login` in the provider step-up
 
 - `oidc::Provider::begin_step_up` sends `prompt=login` next to `max_age=0`, so a broker asks the provider behind it

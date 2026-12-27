@@ -5,20 +5,31 @@
 //! digest per user ([`KnownDevice`]). At the next sign-in, [`classify`] tells whether the browser is
 //! one the user signed in from before ([`Seen::Known`]), sent a cookie that is not this user's or
 //! was forgotten ([`Seen::New`]), or sent none ([`Seen::Missing`]). [`alert`] then says whether to
-//! mail the user: only after a *successful* sign-in from a new or cookie-less browser, so guessing
-//! passwords never floods a mailbox.
+//! mail the user: after a sign-in, or a right password with a failed second factor, from a new or
+//! cookie-less browser; never after a wrong password, so guessing passwords never floods a mailbox.
 //!
 //! # What the app does
 //!
 //! - After a successful sign-in (both factors done): [`classify`], then [`alert`]. On
-//!   [`Seen::Known`] set the matching row's `last_seen` to `now`; otherwise [`issue`] a new cookie,
-//!   store [`Issued::known`] and set [`Issued::cookie`] as `__Host-device`, `HttpOnly`, `Secure`,
-//!   `SameSite=Lax`, `Max-Age` = [`FORGET_AFTER`].
+//!   [`Seen::Known`] call [`rotate`] and replace the row at [`Rotation::index`]; otherwise [`issue`]
+//!   and add [`Issued::known`]. Either way set the new [`Issued::cookie`], `HttpOnly`, `Secure`,
+//!   `SameSite=Lax`, `Max-Age` = [`FORGET_AFTER`]. A provider sign-in (`oidc`, a company broker) is a
+//!   successful sign-in too.
+//! - Name the cookie per account, `__Host-device-<first 16 hex of SHA-256(user id)>`, so two people
+//!   sharing a browser do not overwrite each other's. Never count another account's cookie as a known
+//!   device of this one.
+//! - Keep at most 20 rows per user, the oldest `last_seen` out first.
+//! - On a right password with a failed second factor call [`alert`] with
+//!   [`Attempt::SecondFactorFailed`]; issue no cookie and add no row.
 //! - On `true` from [`alert`], mail the user (time, approximate place, browser) with a "this was not
-//!   me" link: `email_link::issue(Purpose::RevokeAll, now)`. Accepted, it gives
-//!   `Next::AllSessionsRevoked`: end every session of the account and ask for a new password.
-//! - Never call [`alert`] for a failed attempt with [`Attempt::Succeeded`]; a failed attempt
-//!   neither alerts nor issues a cookie.
+//!   me" link: `email_link::issue(Purpose::RevokeAll, now)`. Send the first mail at once and collapse
+//!   further ones within an hour into one summary. Accepted, the link gives
+//!   `Next::AllSessionsRevoked`: end every session of the account, delete all its device rows and ask
+//!   for a new password (for a provider-only account: tell them to contact the provider's
+//!   administrator; the provider's session is not the app's to end).
+//! - A wrong password neither alerts nor issues a cookie.
+//! - Mail every change of a way in as well, never collapsed ([`crate::mail::MailKind`]); a changed
+//!   address also mails the old one.
 //!
 //! # Example
 //!
@@ -98,32 +109,66 @@ pub fn classify(known: &[KnownDevice], received: Option<&str>, now: OffsetDateTi
     let Some(digest) = received.and_then(token::digest_of_received) else {
         return Seen::Missing;
     };
-    let recent = |d: &KnownDevice| {
-        d.last_seen
-            .checked_add(FORGET_AFTER)
-            .is_none_or(|forget_at| now < forget_at)
-    };
     // Every row is compared, so the time does not tell which one matched.
     let matched = known.iter().fold(false, |found, d| {
-        found | (constant_time_eq(&d.digest, &digest) & recent(d))
+        found | (constant_time_eq(&d.digest, &digest) & recent(d, now))
     });
     if matched { Seen::Known } else { Seen::New }
 }
 
+/// Whether the row is not forgotten yet at `now`.
+fn recent(d: &KnownDevice, now: OffsetDateTime) -> bool {
+    d.last_seen
+        .checked_add(FORGET_AFTER)
+        .is_none_or(|forget_at| now < forget_at)
+}
+
+/// The replacement for a known device's cookie.
+#[derive(Clone, Debug)]
+pub struct Rotation {
+    /// The position in `known` of the row [`Issued::known`] replaces.
+    pub index: usize,
+    /// The new cookie and row; [`KnownDevice::first_seen`] is the old row's.
+    pub issued: Issued,
+}
+
+/// A new cookie for the known device that sent `received`, so a copy of the old cookie stops counting
+/// as [`Seen::Known`]. `None` when [`classify`] would not answer [`Seen::Known`]; then [`issue`].
+#[must_use]
+pub fn rotate(
+    known: &[KnownDevice],
+    received: Option<&str>,
+    now: OffsetDateTime,
+) -> Option<Rotation> {
+    let digest = received.and_then(token::digest_of_received)?;
+    // Every row is compared, as in `classify`.
+    let index = known.iter().enumerate().fold(None, |found, (i, d)| {
+        let matched = constant_time_eq(&d.digest, &digest) & recent(d, now);
+        if matched { Some(i) } else { found }
+    })?;
+    let mut issued = issue(now);
+    issued.known.first_seen = known.get(index)?.first_seen;
+    Some(Rotation { index, issued })
+}
+
 /// How the sign-in attempt ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Attempt {
     /// Every factor the policy asked for was passed.
     Succeeded,
-    /// Refused at any step.
+    /// Refused at the first factor (a wrong password, an unknown login, a throttle).
     Failed,
+    /// The password was right and the second factor was not passed: a sign that the password is
+    /// known to someone.
+    SecondFactorFailed,
 }
 
-/// Whether to send the new-device alert: only after a [`Attempt::Succeeded`] sign-in from a
-/// [`Seen::New`] or [`Seen::Missing`] device. A failed attempt never alerts.
+/// Whether to mail the user: after a [`Attempt::Succeeded`] or [`Attempt::SecondFactorFailed`]
+/// attempt from a [`Seen::New`] or [`Seen::Missing`] device. A [`Attempt::Failed`] one never alerts.
 #[must_use]
 pub const fn alert(attempt: Attempt, seen: Seen) -> bool {
-    matches!(attempt, Attempt::Succeeded) && !matches!(seen, Seen::Known)
+    !matches!(attempt, Attempt::Failed) && !matches!(seen, Seen::Known)
 }
 
 #[cfg(test)]

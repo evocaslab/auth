@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the code on 2026-12-23.
+Reviewed against the code on 2026-12-27.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps. It runs inside the app's process, stores nothing durable
@@ -80,7 +80,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/password.rs` | Argon2id `Hasher`: hash, verify, burn; `Policy`; `pwned` (range-API `Query` and `count`, no HTTP) |
 | `src/email.rs` | e-mail address normalisation |
 | `src/email_link.rs` | one-time e-mail links: `Purpose`, `issue` -> `Issued` (token, binding, code, `Stored` row), `check` -> `Outcome`; pure |
-| `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `alert`; pure |
+| `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `rotate`, `alert`; pure |
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys; `SecretRing` (one active key, old read-only keys, `reencrypt`) |
 | `src/sealed.rs` | files at rest: `seal` / `open` under a data key per item, wrapped by `Key`; `Context` of ids; pure, the app stores `Sealed` |
@@ -147,8 +147,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - An e-mail link serves one purpose; a sign-in link needs the asking browser's binding and only replaces the password
   step: `decide_login(Login::EmailLink, ..)` is `decide`, and no link outcome becomes a step-up `Grant`
   (`tests/practices.rs`, `tests/policy_tables.rs`).
-- A new-device alert follows only a successful sign-in from a browser without a known, recent device cookie; a failed
-  attempt never alerts (`tests/practices.rs`, `tests/policy_tables.rs`).
+- A new-device alert follows only a successful sign-in, or a right password with a failed second factor, from a
+  browser without a known, recent device cookie; a wrong password never alerts, and a rotated cookie's old value is no
+  longer known (`tests/practices.rs`, `tests/policy_tables.rs`).
 - A provider sign-in is keyed by (`iss`, `sub`) and never links by e-mail; a provider's MFA counts only from an issuer
   the app trusts, with `amr`/`acr` and a fresh `auth_time`; otherwise the second factor is decided as after a password
   (`src/federation.rs` tests, `tests/practices.rs`).
@@ -202,7 +203,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
-| known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and only a successful sign-in from a new or cookie-less browser alerts | the `__Host-device` cookie, the per-user device table, the alert mail and its "this was not me" link |
+| known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and a successful sign-in or a failed second factor from a new or cookie-less browser alerts | the per-account `__Host-device-…` cookie, the per-user device table, the alert mail and its "this was not me" link |
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite, revoke-all); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | mail | content only: `mail::render(MailKind, &Context)` gives `Rendered` (subject, text, HTML); `mail::LinkUrl` holds the token in the fragment and redacts it in `Debug` and `Display` | the message, its sender, outbox, provider and retries (the shared mail crate) |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |

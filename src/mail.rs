@@ -2,8 +2,9 @@
 //! alert says to the user. The library stays network-free: [`render`] gives plain strings
 //! ([`Rendered`]), and the app hands them to its mail sender (`docs/design/email-sending.md`).
 //!
-//! - [`MailKind`]: `VerifyEmail`, `Reset`, `SignIn`, `Invite` (the link purposes), `FactorChanged`
-//!   and `NewDevice` (alerts with a "this was not me" link, [`crate::email_link::Purpose::RevokeAll`]).
+//! - [`MailKind`]: `VerifyEmail`, `Reset`, `SignIn`, `Invite` (the link purposes), and the alerts
+//!   `FactorChanged`, `NewDevice`, `SecondFactorFailed`, `PasswordChanged`, `EmailChanged` and
+//!   `ProviderLinksChanged` (with a "this was not me" link, [`crate::email_link::Purpose::RevokeAll`]).
 //! - [`LinkUrl`]: the configured public base URL, the route, and the token in the fragment
 //!   (`#token=`), so the token reaches no server log. `Debug` and `Display` redact the token; only
 //!   [`LinkUrl::expose`] gives the full text, and only [`render`] calls it.
@@ -14,7 +15,7 @@
 //! # What the app does
 //!
 //! - Build the [`LinkUrl`] from its configured public URL, never from the request's `Host`.
-//! - For `FactorChanged` and `NewDevice`, link a fresh `RevokeAll` link.
+//! - For every alert, link a fresh `RevokeAll` link.
 //! - Keep [`Rendered`] out of logs: its `Debug` and `Display` show the subject only; wipe the body
 //!   from the outbox once it is sent.
 //! - Turn off the provider's click tracking: it rewrites the link through the provider's host.
@@ -74,17 +75,31 @@ pub enum MailKind {
     FactorChanged,
     /// A successful sign-in from a new browser; links a "this was not me" link.
     NewDevice,
+    /// The password was right and the second factor failed, from a new browser
+    /// ([`crate::device::Attempt::SecondFactorFailed`]); links a "this was not me" link.
+    SecondFactorFailed,
+    /// The password was changed; links a "this was not me" link.
+    PasswordChanged,
+    /// The account's address was changed (send it to the old address too); links a "this was not me"
+    /// link.
+    EmailChanged,
+    /// A provider was linked or unlinked; links a "this was not me" link.
+    ProviderLinksChanged,
 }
 
 impl MailKind {
     /// Every kind.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::VerifyEmail,
         Self::Reset,
         Self::SignIn,
         Self::Invite,
         Self::FactorChanged,
         Self::NewDevice,
+        Self::SecondFactorFailed,
+        Self::PasswordChanged,
+        Self::EmailChanged,
+        Self::ProviderLinksChanged,
     ];
 
     /// The purpose of the link this mail carries: the alerts carry [`Purpose::RevokeAll`].
@@ -95,7 +110,12 @@ impl MailKind {
             Self::Reset => Purpose::Reset,
             Self::SignIn => Purpose::SignIn,
             Self::Invite => Purpose::Invite,
-            Self::FactorChanged | Self::NewDevice => Purpose::RevokeAll,
+            Self::FactorChanged
+            | Self::NewDevice
+            | Self::SecondFactorFailed
+            | Self::PasswordChanged
+            | Self::EmailChanged
+            | Self::ProviderLinksChanged => Purpose::RevokeAll,
         }
     }
 }
@@ -289,41 +309,13 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
                 )),
             ],
         ),
-        MailKind::SignIn => {
-            let code = context
-                .code
-                .ok_or(Error::Mail("a sign-in mail needs its code"))?;
-            (
-                format!("Sign in to {app}"),
-                vec![
-                    Block::Para(format!(
-                        "To sign in to {app}, open the link in the browser where you asked and press the button."
-                    )),
-                    Block::Link("Sign in"),
-                    Block::Para(
-                        "Reading this mail on another device? Your code is below: type it on the device where you asked."
-                            .to_owned(),
-                    ),
-                    Block::Code(code.expose().to_owned()),
-                    Block::Para(format!(
-                        "The link and the code work once, for {valid}. If you did not ask to sign in, ignore this mail: the link alone does not open your account."
-                    )),
-                ],
-            )
-        }
+        MailKind::SignIn => (
+            format!("Sign in to {app}"),
+            sign_in_blocks(&app, &valid, context.code)?,
+        ),
         MailKind::Invite => (
             format!("You are invited to {app}"),
-            vec![
-                Block::Para(match &detail {
-                    Some(who) => format!("{who} invited you to {app}."),
-                    None => format!("You are invited to {app}."),
-                }),
-                Block::Para("To accept, open the link and press the button.".to_owned()),
-                Block::Link("Accept the invitation"),
-                Block::Para(format!(
-                    "The link works once, for {valid}. If you do not know {app}, ignore this mail."
-                )),
-            ],
+            invite_blocks(&app, &valid, detail.as_deref()),
         ),
         MailKind::FactorChanged => (
             format!("A sign-in factor of your {app} account changed"),
@@ -341,6 +333,40 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
                 &valid,
             ),
         ),
+        MailKind::SecondFactorFailed => (
+            format!("A sign-in to your {app} account was stopped"),
+            alert_blocks(
+                format!(
+                    "Someone typed the right password of your account at {app} in a new browser and did not pass the second step."
+                ),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::PasswordChanged => (
+            format!("The password of your {app} account changed"),
+            alert_blocks(
+                format!("The password of your account at {app} was changed."),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::EmailChanged => (
+            format!("The e-mail address of your {app} account changed"),
+            alert_blocks(
+                format!("The e-mail address of your account at {app} was changed."),
+                detail,
+                &valid,
+            ),
+        ),
+        MailKind::ProviderLinksChanged => (
+            format!("A linked sign-in of your {app} account changed"),
+            alert_blocks(
+                format!("A sign-in provider was linked to or removed from your account at {app}."),
+                detail,
+                &valid,
+            ),
+        ),
     };
     blocks.push(Block::Footer(format!(
         "This mail was sent to {} by {app}.",
@@ -351,6 +377,40 @@ pub fn render(kind: MailKind, context: &Context<'_>) -> Result<Rendered> {
         text: text_part(&blocks, context.link),
         html: html_part(&blocks, context.link),
     })
+}
+
+/// The body of a sign-in mail: the link and the code for another device.
+fn sign_in_blocks(app: &str, valid: &str, code: Option<&Code>) -> Result<Vec<Block>> {
+    let code = code.ok_or(Error::Mail("a sign-in mail needs its code"))?;
+    Ok(vec![
+        Block::Para(format!(
+            "To sign in to {app}, open the link in the browser where you asked and press the button."
+        )),
+        Block::Link("Sign in"),
+        Block::Para(
+            "Reading this mail on another device? Your code is below: type it on the device where you asked."
+                .to_owned(),
+        ),
+        Block::Code(code.expose().to_owned()),
+        Block::Para(format!(
+            "The link and the code work once, for {valid}. If you did not ask to sign in, ignore this mail: the link alone does not open your account."
+        )),
+    ])
+}
+
+/// The body of an invitation; `who` is the app's line naming the inviter.
+fn invite_blocks(app: &str, valid: &str, who: Option<&str>) -> Vec<Block> {
+    vec![
+        Block::Para(match who {
+            Some(who) => format!("{who} invited you to {app}."),
+            None => format!("You are invited to {app}."),
+        }),
+        Block::Para("To accept, open the link and press the button.".to_owned()),
+        Block::Link("Accept the invitation"),
+        Block::Para(format!(
+            "The link works once, for {valid}. If you do not know {app}, ignore this mail."
+        )),
+    ]
 }
 
 /// The body of an alert: what happened, the app's detail line, and the "this was not me" link.
