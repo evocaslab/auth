@@ -88,6 +88,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text; no storage, no clock, pure |
+| `src/risk.rs` | risk-based step-up: `assess(Observed, hints, Limits, now)` -> `Demand` and reasons, `methods`; the strictest rule wins, pure |
 | `src/access.rs` | feature `access`: generic pure access evaluator over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, `may_manage_user`) and `laws` test kit |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
@@ -179,7 +180,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | identity | `password`, `email`, `secret`, `sealed`, `key_ring`, `random`, `hmac`, `error` | user, password, secret, sealed item, key ring |
 | factors | `second_factor`, `admin_reset`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `access`, `axum` | token, session, session cap, access, e-mail link, known device, mail |
-| flow | `sign_in`, `testkit` | pending sign-in, second step |
+| flow | `sign_in`, `risk`, `testkit` | pending sign-in, second step, demand |
 <!-- context-map:end -->
 
 ## Vocabulary
@@ -204,6 +205,7 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
 | known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and a successful sign-in or a failed second factor from a new or cookie-less browser alerts | the per-account `__Host-device-…` cookie, the per-user device table, the alert mail and its "this was not me" link |
+| demand | `risk::Demand`: none, step-up, strong step-up, sign in again; signals only raise it | the class of each action, the hint sources, the prompt and the log of reasons |
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite, revoke-all); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | mail | content only: `mail::render(MailKind, &Context)` gives `Rendered` (subject, text, HTML); `mail::LinkUrl` holds the token in the fragment and redacts it in `Debug` and `Display` | the message, its sender, outbox, provider and retries (the shared mail crate) |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |
