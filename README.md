@@ -5,6 +5,12 @@
   <img alt="auth logo" src="brand/generated/wordmark.svg" height="56">
 </picture>
 
+<!-- dossier:readme-badges:start -->
+
+[![CI](https://github.com/evocaslab/auth/actions/workflows/check.yml/badge.svg)](https://github.com/evocaslab/auth/actions/workflows/check.yml) [![Release](https://img.shields.io/github/v/release/evocaslab/auth)](https://github.com/evocaslab/auth/releases/latest) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/evocaslab/auth/blob/HEAD/LICENSE) ![MSRV 1.99.1](https://img.shields.io/badge/MSRV-1.99.1-blue)
+
+<!-- dossier:readme-badges:end -->
+
 auth is a Rust library with the building blocks for a web login with a mandatory second factor, for apps that bring
 their own framework and storage. It is part of [evocaslab](https://github.com/evocaslab) and published as
 [`evocaslab-auth`](https://crates.io/crates/evocaslab-auth).
