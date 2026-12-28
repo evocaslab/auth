@@ -7,7 +7,7 @@
 
 <!-- dossier:readme-badges:start -->
 
-[![CI](https://github.com/evocaslab/auth/actions/workflows/check.yml/badge.svg)](https://github.com/evocaslab/auth/actions/workflows/check.yml) [![Release](https://img.shields.io/github/v/release/evocaslab/auth)](https://github.com/evocaslab/auth/releases/latest) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/evocaslab/auth/blob/HEAD/LICENSE) ![MSRV 1.99.1](https://img.shields.io/badge/MSRV-1.99.1-blue)
+[![CI](https://github.com/evocaslab/auth/actions/workflows/check.yml/badge.svg)](https://github.com/evocaslab/auth/actions/workflows/check.yml) [![Release](https://img.shields.io/github/v/tag/evocaslab/auth?sort=semver&label=release)](https://github.com/evocaslab/auth/tags) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/evocaslab/auth/blob/HEAD/LICENSE) ![MSRV 1.99.1](https://img.shields.io/badge/MSRV-1.99.1-blue)
 
 <!-- dossier:readme-badges:end -->
 
