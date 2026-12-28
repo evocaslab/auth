@@ -9,7 +9,7 @@ It is delivered as a git tag and, once the release workflow's publish job is swi
 crates.io.
 
 Colours repeat what the shapes already say (person: stadium, service: box, store: cylinder, external: dashed outline),
-see the [palette](https://github.com/evocaslab/hq/blob/main/practices/architecture-diagrams.md#colour).
+see the [palette](https://hq.evocaslab.com/id/P-2zr3q/architecture-diagrams#colour).
 
 ## Context
 
@@ -187,7 +187,7 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 ## Vocabulary
 
 One bounded context: the library's words are fixed here, and a caller keeps its own meaning for the same word
-([HQ service-boundaries](https://github.com/evocaslab/hq/blob/main/practices/service-boundaries.md)). Nothing is split.
+([HQ service-boundaries](https://hq.evocaslab.com/id/P-gjv9z/service-boundaries)). Nothing is split.
 
 | Word | Inside `auth` | In the calling app |
 | --- | --- | --- |
