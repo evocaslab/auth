@@ -5,7 +5,7 @@
 #   gh api -X POST repos/evocaslab/auth/pages -f build_type=workflow
 # and the `github-pages` environment limited to the `main` branch (Settings > Environments > github-pages).
 # Actions are pinned by commit SHA (the tag in the comment); Dependabot's github-actions updates keep them current.
-# Copied from evocaslab/repo-template .github/workflow-drafts/pages.yml; the build step makes the crate's API docs.
+# Copied from the repo template's .github/workflow-drafts/pages.yml; the build step makes the crate's API docs.
 name: Pages
 
 on:
