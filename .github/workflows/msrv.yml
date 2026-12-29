@@ -1,0 +1,43 @@
+# The oldest Rust version each crate promises (`rust-version`) still builds it. The gate builds with the newer
+# toolchain of rust-toolchain.toml, so without this job the promise is untested. Library targets only: what a user of
+# the crate builds, so a test-only dependency does not raise the number.
+name: msrv
+
+on:
+  push:
+    branches: [main]
+    paths: ["**/Cargo.toml", "Cargo.lock", ".github/workflows/msrv.yml"]
+  pull_request:
+    paths: ["**/Cargo.toml", "Cargo.lock", ".github/workflows/msrv.yml"]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: msrv-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build each crate on its rust-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          crates=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '.packages[] | select(.rust_version) | "\(.rust_version) \(.name)"')
+          [ -n "$crates" ]
+          while read -r version crate; do
+            echo "== $crate on Rust $version"
+            rustup toolchain install "$version" --profile minimal --no-self-update
+            cargo "+$version" check --locked --all-features -p "$crate" </dev/null
+          done <<<"$crates"
