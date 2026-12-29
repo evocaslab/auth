@@ -217,6 +217,8 @@ publishing. For an existing tag:
 `.github/workflows/nightly.yml` runs `just q-check` and a whole-history secret scan on `main` once a day, so a new
 advisory shows up without a commit.
 
+`.github/workflows/msrv.yml` builds the library on its `rust-version` when a manifest or the lockfile changes, and weekly.
+
 crates.io shows the short [docs/crates-io.md](docs/crates-io.md), not this file: its links must be absolute. The
 `dossier` hook checks that, and the documents listed in `dossier.yaml`.
 
