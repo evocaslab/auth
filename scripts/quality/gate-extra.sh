@@ -12,7 +12,8 @@ extra_stages() {
   stage cargo-clippy cargo clippy --all-targets --all-features --locked -- -D warnings
   if [[ "$1" == "full" ]]; then
     stage cargo-doc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
-    stage cargo-test cargo test --all-features --locked
+    stage cargo-test cargo nextest run --all-features --locked
+    stage cargo-doctest cargo test --doc --all-features --locked # nextest runs no doctests
     stage cargo-deny cargo deny --all-features check # optional dependencies too
     stage cargo-shear cargo shear # unused dependencies
   fi

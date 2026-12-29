@@ -46,8 +46,8 @@ This file holds only what is specific to this repo; it wins where the two differ
 
 - Checks run in their strictest mode. The crate (`src/`, `tests/*.rs`, `examples/`) is checked by the cargo hooks of
   `.pre-commit-config.yaml`: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`
-  (`all` and `pedantic` denied in `Cargo.toml`), `cargo doc` with `-D warnings`, `cargo test --all-features --locked` and
-  `cargo deny check`. The repo scripts (`scripts/`, `tests/*.py`) keep the Python tooling (ruff `ALL`, basedpyright
+  (`all` and `pedantic` denied in `Cargo.toml`), `cargo doc` with `-D warnings`, `cargo nextest run --all-features --locked` with
+  `cargo test --doc --all-features --locked`, and `cargo deny check`. The repo scripts (`scripts/`, `tests/*.py`) keep the Python tooling (ruff `ALL`, basedpyright
   `all` + `failOnWarnings`, pytest strict options, shellcheck `enable=all`). Fix, don't silence: fix the code, then
   make the types stricter, then restructure; only then suppress one line with a rule code and a reason, or turn a rule
   off in config with a commented reason. Never a bare `#[allow]`, `# noqa` or `# type: ignore`, a `cast`, a skipped
