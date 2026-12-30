@@ -194,7 +194,7 @@ repos:
 -   repo: https://github.com/evocaslab/dossier
     # The documents of dossier.yaml, and the crate's registry page has absolute links only. Pinned by the commit of the
     # release tag.
-    rev: a982996a5422b47c882f6fae5a9559a05dd0d51d # v0.9.0
+    rev: 1e760f1c8ee5cbb83e2d43258864e3ece9cb40d1 # v0.10.0
     hooks:
     -   id: dossier
         # The hook's default skips `boundaries`; here it is a bash script with no project tools, so it runs too.
