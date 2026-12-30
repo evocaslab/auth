@@ -69,14 +69,24 @@
 //! [`crate::readiness::check_set`] reports the rows per `rp_id`, NULL and unknown ones included; an app with
 //! one relying party calls it too, since [`crate::readiness::check`] sees no rows.
 //!
+//! # What a key is
+//!
+//! For the app's list of keys, never for a decision: [`Credential::model_name`] (from the AAGUID),
+//! [`Credential::attachment`] and [`Credential::transport_hints`]. Migration of an existing table, once, as a
+//! schema migration: add a nullable 16-byte column, `ALTER TABLE credential ADD COLUMN aaguid BYTEA;`
+//! (`SQLite`: `BLOB`), write it in `insert` and read it with [`Aaguid::from_bytes`]. There is no backfill: rows
+//! stored before keep NULL, an unknown model. Reasons and privacy: `docs/decisions/0005`.
+//!
 //! Flow: `start_registration` -> browser `navigator.credentials.create()` -> `finish_registration`;
 //! `start_authentication` -> `navigator.credentials.get()` -> `finish_authentication`. See
 //! `examples/second_factor.rs`.
 
+mod model;
 mod set;
 mod staging;
 mod stored;
 
+pub use model::{Aaguid, Attachment, Transport};
 pub use set::{KeyCounts, RelyingPartySet};
 pub use staging::{CeremonyStaging, CredentialStaging, NewCeremony, StateUpdate};
 
@@ -99,7 +109,7 @@ use webauthn_rs_core::proto::{
     UserVerificationPolicy,
 };
 
-use crate::readiness::normalized_domain;
+use crate::readiness::{is_localhost, normalized_domain};
 use crate::{Error, Result};
 
 /// Bytes in a [`UserHandle`] (the spec's recommended size).
@@ -176,6 +186,9 @@ pub struct Credential {
     /// `""` for a row that has none, which works nowhere ([several relying
     /// parties](self#several-relying-parties)).
     pub rp_id: String,
+    /// The authenticator's model, captured at registration; `None` when none was reported and for a row
+    /// stored before the column existed. Its own nullable column ([what a key is](self#what-a-key-is)).
+    pub aaguid: Option<Aaguid>,
 }
 
 impl Credential {
@@ -249,6 +262,9 @@ pub trait CredentialStore {
 
     /// Delete one credential of the user; `Ok(false)` if there was none.
     ///
+    /// Removing a factor is a sensitive action and nothing here checks it: the app's route asks for a
+    /// fresh [`crate::step_up::Grant`] and [`crate::second_factor::may_remove`] before calling this.
+    ///
     /// # Errors
     ///
     /// The store failed.
@@ -262,6 +278,10 @@ pub trait CeremonyStore {
 
     /// Keep `state` under `key` until `expires` (the store may drop it earlier or later: the
     /// ceremony carries its own timeout).
+    ///
+    /// An implementation must bound its size: delete entries past `expires` and cap the total.
+    /// [`RelyingParty::start_passwordless`] is reachable without signing in, so every anonymous
+    /// request adds an entry; throttle the route that calls it as well.
     ///
     /// # Errors
     ///
@@ -282,11 +302,15 @@ pub trait CeremonyStore {
     fn take(&mut self, key: &[u8; 16]) -> std::result::Result<Option<Vec<u8>>, Self::Error>;
 }
 
-/// An in-memory store for tests, examples and single-process tools; implements both traits.
+/// Ceremonies a [`MemoryStore`] holds; a further one drops the one that expires first.
+const MEMORY_CEREMONIES: usize = 10_000;
+
+/// An in-memory store for tests, examples and single-process tools; implements both traits. Its
+/// ceremonies are bounded: expired ones go at the next `put`, and it holds at most 10 000.
 #[derive(Debug, Default)]
 pub struct MemoryStore {
     credentials: Vec<Credential>,
-    ceremonies: HashMap<[u8; 16], Vec<u8>>,
+    ceremonies: HashMap<[u8; 16], (OffsetDateTime, Vec<u8>)>,
 }
 
 impl CredentialStore for MemoryStore {
@@ -347,14 +371,27 @@ impl CeremonyStore for MemoryStore {
         &mut self,
         key: [u8; 16],
         state: Vec<u8>,
-        _expires: OffsetDateTime,
+        expires: OffsetDateTime,
     ) -> std::result::Result<(), Self::Error> {
-        self.ceremonies.insert(key, state);
+        // The system clock, as for the ceremony's own timeout.
+        let now = unix_now();
+        self.ceremonies
+            .retain(|_, (at, _)| u64::try_from(at.unix_timestamp()).is_ok_and(|at| at >= now));
+        if self.ceremonies.len() >= MEMORY_CEREMONIES
+            && let Some(first) = self
+                .ceremonies
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| *key)
+        {
+            self.ceremonies.remove(&first);
+        }
+        self.ceremonies.insert(key, (expires, state));
         Ok(())
     }
 
     fn take(&mut self, key: &[u8; 16]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
-        Ok(self.ceremonies.remove(key))
+        Ok(self.ceremonies.remove(key).map(|(_, state)| state))
     }
 }
 
@@ -437,6 +474,7 @@ impl From<Error> for PasswordlessError {
     fn from(why: Error) -> Self {
         match why {
             Error::UnsupportedCredential => Self::UnsupportedCredential,
+            Error::CounterRegression => Self::CounterRegression,
             other => Self::Refused(other),
         }
     }
@@ -674,15 +712,22 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
-    /// [`Error::WebAuthn`] unless each is an `http` or `https` URL with a host and no path, query,
-    /// fragment or user name.
+    /// [`Error::WebAuthn`] unless each is an `https` URL, or an `http` one of a loopback host
+    /// (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`), with no path, query, fragment or user
+    /// name.
     pub fn with_origins(mut self, origins: &[&str]) -> Result<Self> {
         self.origins = origins
             .iter()
             .map(|text| {
                 let url = Url::parse(text).map_err(refused)?;
-                let origin_only = matches!(url.scheme(), "http" | "https")
-                    && url.has_host()
+                let secure = match (url.scheme(), url.host()) {
+                    ("https", Some(_)) => true,
+                    ("http", Some(Host::Domain(host))) => is_localhost(&normalized_domain(host)),
+                    ("http", Some(Host::Ipv4(ip))) => ip.is_loopback(),
+                    ("http", Some(Host::Ipv6(ip))) => ip.is_loopback(),
+                    _ => false,
+                };
+                let origin_only = secure
                     && url.path() == "/"
                     && url.query().is_none()
                     && url.fragment().is_none()
@@ -870,6 +915,11 @@ impl RelyingParty {
     /// Finish registration with the browser's `credential.toJSON()` text and save the credential.
     /// `user` is the logged-in user; a ceremony started for someone else is refused.
     ///
+    /// **The app must authorize this.** It adds a sign-in factor and takes no
+    /// [`crate::step_up::Grant`]: on a signed-in session ask for a fresh one before starting and
+    /// finishing, else a stolen session enrols the thief's key. The one exception is the first factor
+    /// of a forced enrolment ([`crate::sign_in::may_change_factors`]).
+    ///
     /// # Errors
     ///
     /// [`Error::WebAuthn`] if the response, the ceremony or the origin does not check out, or the
@@ -900,6 +950,9 @@ impl RelyingParty {
     /// Finish [`Self::start_passkey_registration`] and save the passkey
     /// ([`Credential::discoverable`] is `true`). Same checks and errors as
     /// [`Self::finish_registration`]; a second-factor ceremony is refused here and vice versa.
+    ///
+    /// **The app must authorize this**, as for [`Self::finish_registration`]: a passkey signs in on
+    /// its own, so require a fresh [`crate::step_up::Grant`].
     ///
     /// # Errors
     ///
@@ -985,6 +1038,9 @@ impl RelyingParty {
             last_used_at: None,
             discoverable: passkey,
             rp_id: self.rp_id().to_owned(),
+            aaguid: Aaguid::from_attestation(
+                answer.credential.response.attestation_object.as_slice(),
+            ),
         };
         if !credentials.insert(&credential).map_err(store_failed)? {
             return Err(refused("credential already registered"));
@@ -1121,10 +1177,11 @@ impl RelyingParty {
     ///
     /// # Errors
     ///
+    /// [`Error::CounterRegression`] for a counter that did not grow (a cloned key);
     /// [`Error::WebAuthn`] for a bad signature, wrong origin, unknown or foreign credential, an expired
-    /// or reused ceremony, a counter that did not grow (a cloned key) or a parallel login that won the
-    /// race; [`Error::UnsupportedCredential`] for an unsupported stored key; [`Error::Store`] if a store
-    /// failed. Count it as a wrong code against the lockout.
+    /// or reused ceremony or a parallel login that won the race; [`Error::UnsupportedCredential`] for
+    /// an unsupported stored key; [`Error::Store`] if a store failed. Count it as a wrong code against
+    /// the lockout.
     pub fn finish_authentication<C, S>(
         &self,
         credentials: &mut C,
@@ -1173,7 +1230,10 @@ impl RelyingParty {
         }
         let verified = self
             .check_assertion(&stored, &answer, &pending.state)?
-            .map_err(refused)?;
+            .map_err(|why| match why {
+                WebauthnError::CredentialPossibleCompromise => Error::CounterRegression,
+                other => refused(other),
+            })?;
         // Always write: a counter-less authenticator leaves the state unchanged, but `last_used_at` moves.
         let won = credentials
             .update_state(&stored.id, &stored.state, &verified.state, now)
@@ -1211,6 +1271,12 @@ impl RelyingParty {
 
     /// Verify the browser's assertion (`credential.toJSON()`) of a passwordless sign-in, resolve the
     /// account from the user handle and record the new counter. User verification is enforced.
+    ///
+    /// This knows nothing about the account: check that it is active, not locked and has passwordless
+    /// on **after** this returns and before opening a session. The counter and `last_used_at` are
+    /// written already (the assertion was genuine), so `last_used_at` does not prove a sign-in; an app
+    /// that must not write for a refused account runs this on a [`CredentialStaging`] and applies
+    /// the write only after its checks.
     ///
     /// # Errors
     ///
@@ -1340,7 +1406,7 @@ mod tests {
         );
 
         let response = answer_to(&rp.start_passwordless(&mut store).unwrap());
-        for bytes in store.ceremonies.values_mut() {
+        for (_, bytes) in store.ceremonies.values_mut() {
             let mut pending: Value = serde_json::from_slice(&bytes[1..]).unwrap();
             let expires = pending["expires"].as_u64().unwrap();
             assert!(expires > unix_now() && expires <= unix_now() + CEREMONY.as_secs());
@@ -1355,11 +1421,40 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_store_drops_expired_ceremonies_on_put() {
+        let mut store = MemoryStore::default();
+        let past = OffsetDateTime::UNIX_EPOCH;
+        let future = OffsetDateTime::UNIX_EPOCH + time::Duration::days(365 * 200);
+        store.put([1; 16], vec![1], past).unwrap();
+        store.put([2; 16], vec![2], future).unwrap();
+        assert_eq!(store.take(&[1; 16]).unwrap(), None);
+        assert_eq!(store.take(&[2; 16]).unwrap(), Some(vec![2]));
+    }
+
+    #[test]
+    fn the_memory_store_is_capped_and_drops_the_oldest_ceremony() {
+        let mut store = MemoryStore::default();
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::days(365 * 200);
+        let key = |i: usize| {
+            let mut key = [0; 16];
+            key[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+            key
+        };
+        for i in 0..=MEMORY_CEREMONIES {
+            let at = base + time::Duration::seconds(i64::try_from(i).unwrap());
+            store.put(key(i), vec![1], at).unwrap();
+        }
+        assert_eq!(store.ceremonies.len(), MEMORY_CEREMONIES);
+        assert_eq!(store.take(&key(0)).unwrap(), None);
+        assert_eq!(store.take(&key(MEMORY_CEREMONIES)).unwrap(), Some(vec![1]));
+    }
+
+    #[test]
     fn a_corrupt_pending_ceremony_is_refused() {
         let rp = RelyingParty::new("example.com").unwrap();
         let mut store = MemoryStore::default();
         let response = answer_to(&rp.start_passwordless(&mut store).unwrap());
-        for bytes in store.ceremonies.values_mut() {
+        for (_, bytes) in store.ceremonies.values_mut() {
             bytes.truncate(7);
         }
         assert_eq!(

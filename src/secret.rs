@@ -88,7 +88,8 @@ impl Key {
     pub fn from_hex(text: &str) -> Result<Self> {
         let text = text.trim();
         let bad = || Error::Key("expected 64 hex characters (a 32-byte key)".to_owned());
-        if text.len() != KEY_LEN * 2 || !text.is_ascii() {
+        // `from_str_radix` alone would take `+f` for `0f`, so a damaged key file would load.
+        if text.len() != KEY_LEN * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(bad());
         }
         let mut bytes = [0_u8; KEY_LEN];
@@ -415,6 +416,16 @@ mod tests {
         };
         assert_eq!(read_while_swapped(0o644), Err(0o644));
         assert_eq!(read_while_swapped(0o600), Ok("opened".to_owned()));
+    }
+
+    #[test]
+    fn from_hex_refuses_anything_but_hex_digits() {
+        let good = "0f".repeat(KEY_LEN);
+        assert!(Key::from_hex(&good).is_ok());
+        for pair in ["+f", "-f", " f", "0x", "g0"] {
+            let damaged = format!("{pair}{}", &good[2..]);
+            assert!(Key::from_hex(&damaged).is_err(), "{pair:?} was accepted");
+        }
     }
 
     /// Stored data depends on these bytes. The value is from OpenSSL's HMAC-SHA-256, not from this crate.

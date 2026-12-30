@@ -451,9 +451,12 @@ impl<A: Clone + Eq + Hash> Engine<A> {
         // A known device is not counted against the login and is not stopped by it: strangers cannot
         // lock the owner's device out. Everyone else is counted before the password is looked at, so
         // parallel guesses cannot pass the ceiling.
-        let login_open = typed.known_device || self.logins.check(&login, now).is_ok();
-        let open = pair_open && login_open;
+        // Only an attempt whose password will be looked at counts: refused attempts no longer use up
+        // the login ceiling.
         let short = typed.password.chars().count() <= MAX_PASSWORD_LEN;
+        let login_open =
+            typed.known_device || (pair_open && short && self.logins.check(&login, now).is_ok());
+        let open = pair_open && login_open;
         let known = found.and_then(|f| f.password_hash.map(|phc| (f.id, phc, f.account)));
         let (id, phc, account) = match known {
             Some((id, phc, account)) if open && short => {
@@ -554,6 +557,8 @@ impl<A: Clone + Eq + Hash> Engine<A> {
     }
 
     /// The account of a live pending sign-in (to show the challenge or start an enrolment).
+    ///
+    /// Not a gate: it still answers when the attempts are spent, only [`Engine::begin`] counts and refuses them.
     #[must_use]
     pub fn pending_account(&self, pending: &str, now: OffsetDateTime) -> Option<A> {
         let digest = Token::parse(pending)?.digest();
@@ -698,6 +703,7 @@ mod debug_tests {
 
     #[test]
     fn debug_of_next_hides_the_pending_token() {
+        // omma:ignore[rust-hardcoded-secret] made-up test value, checked to stay out of the Debug output
         let secret = "pending-token-made-up-for-the-test";
         let second: Next<u8> = Next::SecondFactor {
             pending: Zeroizing::new(secret.to_owned()),

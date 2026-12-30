@@ -28,7 +28,7 @@ or not verified. Every source was read on 2026-11-29; numbers in brackets point 
 3. **DNS:** app mail from `noreply@mail.evocaslab.com` (its own reputation, the root keeps human aliases); SPF and DKIM
    for both providers on `mail.`; DMARC on the root with `rua`, `p=none` for four weeks, then `quarantine`, then
    `reject`; MTA-STS (testing, then enforce) and TLS-RPT for the root's inbound mail; BIMI later or never.
-4. **The code:** a separate crate `evocaslab/mail` (HQ `B-261127-mail-crate`) holds `MailTransport`, the providers
+4. **The code:** a separate crate `mail` (HQ `B-261127-mail-crate`) holds `MailTransport`, the providers
    behind features, failover, the outbox policy and a memory transport. This library stays pure and network-free: it
    gains `auth::mail` with the content of its own mails (kinds, templates, a redacting link type), which an app hands
    to the mail crate.
@@ -138,13 +138,13 @@ nothing in the code assumes our domain.
 | Option | For | Against |
 | --- | --- | --- |
 | A. `MailTransport` and providers in this crate, behind features | one dependency for apps | puts HTTP and SMTP clients (lettre, reqwest, TLS) into the security crate; "a library's dependencies become every consumer's" (AGENTS.md); couples auth releases to provider API changes |
-| **B. A separate `evocaslab/mail` crate; `auth::mail` here holds only content** | auth stays pure and network-free; apps without auth (alerts, digests) reuse mail; matches HQ `B-261127-mail-crate` | two crates to version |
+| **B. A separate `mail` crate; `auth::mail` here holds only content** | auth stays pure and network-free; apps without auth (alerts, digests) reuse mail; matches HQ `B-261127-mail-crate` | two crates to version |
 | C. In keel (the app framework) | apps on keel get it free | apps not on keel cannot use it; keel would carry provider code |
 
 **Recommendation: B**, with keel re-exporting the mail crate (HQ `B-261127-keel-mail` becomes a consumer, not a
 second implementation).
 
-### `evocaslab/mail`
+### `mail`
 
 ```rust
 /// One message, ready to send. `body` holds the link token, so it has no `Debug` beyond kind and recipient domain.
@@ -205,7 +205,7 @@ pub enum TransportError {
 ## Build order
 
 1. `auth::mail` content and `LinkUrl` (this repo; item `B-261129-auth-mail-content`), after or with `email_link`.
-2. `evocaslab/mail` 0.1: `MailTransport`, `smtp`, `Failover`, the outbox policy, `MemoryTransport`, `ScriptedTransport`
+2. `mail` 0.1: `MailTransport`, `smtp`, `Failover`, the outbox policy, `MemoryTransport`, `ScriptedTransport`
    (HQ `B-261127-mail-crate`).
 3. The domain and the two provider accounts (the maintainer's manual action; HQ `B-261108-mail-via-cloudflare`).
 4. HQ's `Notifier` sends through it (HQ `B-261102-hq-auth-mail-sender`); then the other apps that send mail.

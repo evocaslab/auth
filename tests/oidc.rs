@@ -583,6 +583,38 @@ fn the_app_can_override_the_metadata_about_iss() {
     assert!(sign_in_without_iss(Some(true), |p| p.require_callback_iss(false)).is_ok());
 }
 
+/// The `(max_age, prompt)` of an authorize URL.
+fn reauth_parameters(url: &Url) -> (Option<String>, Option<String>) {
+    let q = |k: &str| {
+        url.query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+    };
+    (q("max_age"), q("prompt"))
+}
+
+#[test]
+fn step_up_asks_for_a_new_login_both_ways_and_a_sign_in_neither_way() {
+    let provider = Issuer::new(ISS_A, Key::es256(7)).provider();
+    let identity = Identity::new(ISS_A, "subject-1").unwrap();
+    let (url, _) = provider.begin_step_up(&identity, now());
+    assert_eq!(
+        reauth_parameters(&url),
+        (Some("0".to_owned()), Some("login".to_owned()))
+    );
+    let (url, _) = provider.begin(now());
+    assert_eq!(reauth_parameters(&url), (None, None));
+}
+
+#[test]
+fn the_app_can_drop_prompt_login_and_keeps_max_age() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    let provider = issuer.provider().step_up_prompt_login(false);
+    let identity = Identity::new(ISS_A, "subject-1").unwrap();
+    let (url, _) = provider.begin_step_up(&identity, now());
+    assert_eq!(reauth_parameters(&url), (Some("0".to_owned()), None));
+}
+
 /// A step-up for the identity that signed in earlier.
 fn step_up(issuer: &Issuer, sub: &str, tweak: impl FnOnce(&mut Spec)) -> Result<Verified, Error> {
     let provider = issuer.provider();

@@ -25,6 +25,8 @@ pub enum Signing {
 pub struct Authenticator {
     pub signing: Signing,
     pub id: Vec<u8>,
+    /// The model it reports at registration; all zero for none.
+    pub aaguid: [u8; 16],
 }
 
 /// The Mersenne prime `2^bits - 1` for a `bits` that is known to give one.
@@ -61,6 +63,7 @@ impl Authenticator {
         Self {
             signing,
             id: vec![seed; 32],
+            aaguid: [0; 16],
         }
     }
 
@@ -179,7 +182,7 @@ impl Authenticator {
         let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
         auth_data.push(flags);
         auth_data.extend(0_u32.to_be_bytes());
-        auth_data.extend([0_u8; 16]); // aaguid
+        auth_data.extend(self.aaguid);
         auth_data.extend(u16::try_from(self.id.len()).unwrap().to_be_bytes());
         auth_data.extend(&self.id);
         auth_data.extend(self.cose_key());

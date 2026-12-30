@@ -6,10 +6,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 bad=0
-# Two clock reads are meant: the ceremony expiry (ARCHITECTURE.md, Invariants) and the testkit's timing check.
+# Three clock reads are meant (ARCHITECTURE.md, Invariants): the ceremony expiry, the testkit's timing check, and
+# the overridable default of testkit::replace::App::now_unix (test-only; an app with a fake clock overrides it).
 if grep -rnE 'SystemTime::now|Instant::now|OffsetDateTime::now|Utc::now|Local::now|std::env::var|env::var\(' src |
   grep -vE -e '^[^:]+:[0-9]+: *//' -e '^src/webauthn\.rs:[0-9]+: +SystemTime::now\(\)$' \
-    -e '^src/testkit\.rs:[0-9]+: +let start = Instant::now\(\);$'; then
+    -e '^src/testkit\.rs:[0-9]+: +let start = Instant::now\(\);$' \
+    -e '^src/testkit/replace\.rs:[0-9]+: +SystemTime::now\(\)$'; then
   echo "boundary: src/ reads the clock or the environment; the app passes them in" >&2
   bad=1
 fi

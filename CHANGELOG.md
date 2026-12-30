@@ -6,10 +6,60 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Added: risk-based step-up
+
+- `risk::assess(Observed, hints, Limits, now)` answers how much proof a request asks for, and `risk::methods` which
+  step-up methods to offer. Signals only raise the demand; only a fresh `step_up::Grant` satisfies it.
+
+### Changed: device cookie rotation and more alerts
+
+- `device::rotate` gives a known device a new cookie, so a stolen copy of the old one stops being `Known`.
+- `device::Attempt::SecondFactorFailed`: a right password with a failed second factor from a new browser alerts.
+- New alert mails: `MailKind::{SecondFactorFailed, PasswordChanged, EmailChanged, ProviderLinksChanged}`, each with a
+  `RevokeAll` link. The `device` docs now ask for a per-account cookie name, a row cap, and deleting the device rows
+  on `AllSessionsRevoked`.
+- __Migration__: `device::Attempt` is now `non_exhaustive` (add a `_` arm to a `match`); `MailKind::ALL` has ten
+  entries.
+
+### Changed: `prompt=login` in the provider step-up
+
+- `oidc::Provider::begin_step_up` sends `prompt=login` next to `max_age=0`, so a broker asks the provider behind it
+  again (Keycloak's SAML broker sends `ForceAuthn` for `prompt=login` only). The docs say what `auth_time` means
+  behind a broker.
+- __Migration__: nothing for most issuers. If yours refuses `prompt=login`, build the provider with
+  `.step_up_prompt_login(false)`.
+
+### Added: logo
+
+- A logo (a letter mark in the family colours), favicon and icon files, built from `brand/brand.yaml`.
+
 Breaking: the next release is 0.13.0 (a minor while `0.x`).
+
+### Fixed
+
+- `secret::Key::from_hex` (and so `Key::from_file`) refuses a `+` sign in a pair; `+f` was read as `0f`, so a damaged
+  key file loaded instead of being refused. Valid keys are unchanged.
+- `throttle::Throttle`: a full table could drop a key with more attempts and keep one with fewer.
+- `mail::LinkUrl::new` validates the host part of the public URL more strictly.
+- `second_factor::may_remove`: with passwordless on, a passkey row without an RP ID (it works nowhere) can be removed;
+  a blank RP ID written as a space or a dot is no longer counted as a usable key.
+- `readiness::check_set` reports an entry whose RP id is an IP address; `readiness::check` accepts an RP id with a
+  trailing dot.
+- `access::Directory::may_grant_role`, `may_grant_assignment` and `may_change_group` refuse a session cap without
+  `Class::Manage`, as `may_manage_user` does. Before, a read-only session could pass them for roles that only read.
+- `sign_in`: refused attempts no longer use up the login ceiling.
+- `admin_reset::reset` requires enrolment before it deletes the factors, so a store failure between the two never
+  leaves a user with no factors and no duty to enrol.
 
 ### Added
 
+- `webauthn`: what a key is, for the app's key list. `Credential::aaguid` (`Aaguid`, captured at registration),
+  `Credential::model_name()` from a bundled list (two YubiKey entries, MPL-2.0 data from `kanidm/webauthn-rs`; other
+  models have no name), `Credential::attachment()` (`Attachment`) and `Credential::transport_hints()` (`Transport`)
+  with plain-words `Display`. No accept or reject rule changes. See decision 0005.
+  Breaking: `Credential` has the new field `aaguid`. __Migration__: add a nullable 16-byte column once
+  (`ALTER TABLE credential ADD COLUMN aaguid BYTEA;`, `SQLite` `BLOB`; no backfill), write it in `insert`, read it
+  with `Aaguid::from_bytes`.
 - `testkit::replace`: atomic TOTP replacement suite (`replace::App`, `replace::run`, `replace::Rule`, `replace::Report`)
   driving an app's own routes to prove `begin` keeps the old authenticator working, a wrong code at `finish` or
   `cancel` leaves the old one working and refuses the new one, a right code swaps them atomically, and a second
@@ -112,6 +162,29 @@ Breaking: the next release is 0.13.0 (a minor while `0.x`).
 - The XChaCha20-Poly1305 cipher now wipes its own copy of the key when dropped (the `zeroize` feature).
 - `key_ring::create_file` gives each call its own staged file: two threads creating one path could make one fail or
   remove the other's staged file.
+- `throttle::PendingStore::insert` carried no failure count over: repeating the password step refilled the wrong-code
+  budget. The owner's live earlier entry now hands its count on.
+- `throttle::Throttle::check` recorded refused attempts, so `Retry-After` was too early and a client that waited as
+  told was refused again. Only allowed attempts are recorded; the answer is exact. `Throttle::clear` documents the key
+  rule (clear the client-plus-identity key, never a client-only key).
+- `throttle::PendingStore::reserve` counts an attempt in one step before the code is checked. `peek`, verify, `fail`
+  let parallel requests guess past the budget: use `reserve`, then `take` on a right code. `peek` now answers `None`
+  once the attempts are used up.
+- `throttle::Throttle` holds at most 100 000 keys (`Throttle::with_max_keys`); when full it drops the keys with the
+  fewest attempts first.
+- `webauthn::MemoryStore` drops expired ceremonies and holds at most 10 000; `CeremonyStore` says an implementation
+  must bound its size.
+- `webauthn`: a signature counter that did not grow is `Error::CounterRegression` from `finish_authentication` too.
+  __Migration__: code that matched `Error::WebAuthn` for every refused assertion also handles the new variant.
+- `webauthn::RelyingParty::with_origins` refuses an `http` origin unless its host is loopback (`localhost`,
+  `*.localhost`, `127.0.0.0/8`, `[::1]`). __Migration__: serve any other origin over `https`.
+- `password::Hasher` neither hashes nor verifies a password over `MAX_PASSWORD_LEN` (256) characters.
+  __Migration__: an app that stored hashes of longer passwords without `Policy::check` has those users reset.
+- `password::Policy::check` no longer says "at least 12 characters" for another minimum, and calls a listed password
+  "too common" instead of "on the list of leaked passwords".
+- `totp::Secret::check` refuses a code mixed with other characters; only whitespace and dashes are ignored.
+- Documented on the calls that need it: adding or removing a factor needs a fresh step-up, and
+  `finish_passwordless` returns before the app's lock and active checks.
 
 ## [0.12.0] - 2026-12-14
 

@@ -2,6 +2,9 @@
 # Hand-written; the generator that reads hooks, workflows and recipes is B-261206-dev-flow-atlas-diagram-dast-changelog.
 # Checked again on 2026-12-21 (scan.yml is skipped until OMMASCAN_CI is set, then fails if the scanner is missing;
 # no tier or step changed).
+# Checked again on 2026-12-23 (the `backlog` file hook went with the copied scripts; T0 did not name it).
+# 2026-12-29: msrv.yml added (advisory: each crate on its rust-version, on manifest or lockfile changes and weekly);
+# it is not a required check and no tier or step changed.
 format: atlas/0
 workspace: dev-flow
 title: "auth dev flow: tiers, nightly run and release gate"

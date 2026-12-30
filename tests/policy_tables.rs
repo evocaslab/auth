@@ -240,6 +240,16 @@ const NOTHING: (bool, bool, Option<u64>) = (false, false, None);
 
 /// Step-up with a password: right, wrong, empty, not set up, method not allowed, nothing allowed.
 #[test]
+fn proof_debug_names_the_method_and_hides_what_was_typed() {
+    assert_eq!(format!("{:?}", Proof::Password(PASSWORD)), "Password(..)");
+    assert_eq!(format!("{:?}", Proof::Totp("123456")), "Totp(..)");
+    let passkey = Proof::Passkey {
+        asserted_at: at(NOW),
+    };
+    assert!(format!("{passkey:?}").starts_with("Passkey { asserted_at: "));
+}
+
+#[test]
 fn step_up_password_table() {
     let rows = [
         row("ok", ALL, Proof::Password(PASSWORD), PW, Want::Granted),
@@ -790,8 +800,58 @@ fn device_alert_table() {
         (Attempt::Failed, Seen::Known, false),
         (Attempt::Failed, Seen::New, false),
         (Attempt::Failed, Seen::Missing, false),
+        (Attempt::SecondFactorFailed, Seen::Known, false),
+        (Attempt::SecondFactorFailed, Seen::New, true),
+        (Attempt::SecondFactorFailed, Seen::Missing, true),
     ] {
         assert_eq!(device::alert(attempt, seen), want, "{attempt:?} {seen:?}");
+    }
+}
+
+#[test]
+fn device_rotation_replaces_the_cookie_and_keeps_the_first_sign_in() {
+    let first = at(1_800_000_000);
+    // About 115 days later: well inside `FORGET_AFTER`.
+    let now = at(1_810_000_000);
+    let own = device::issue(first);
+    let rows = [device::issue(first).known, own.known.clone()];
+    let rotation = device::rotate(&rows, Some(own.cookie.expose()), now).expect("a known device");
+    assert_eq!(rotation.index, 1);
+    assert_eq!(rotation.issued.known.first_seen, first);
+    assert_eq!(rotation.issued.known.last_seen, now);
+    let after = [rows[0].clone(), rotation.issued.known.clone()];
+    assert_eq!(
+        device::classify(&after, Some(own.cookie.expose()), now),
+        Seen::New
+    );
+    assert_eq!(
+        device::classify(&after, Some(rotation.issued.cookie.expose()), now),
+        Seen::Known
+    );
+}
+
+#[test]
+fn device_rotation_refuses_what_is_not_a_known_device() {
+    // The rows are recent here, so each case is refused for its own reason.
+    let now = at(1_810_000_000);
+    let own = device::issue(at(1_800_000_000));
+    let stranger = device::issue(at(1_800_000_000));
+    let forgotten = KnownDevice {
+        last_seen: now - FORGET_AFTER,
+        ..own.known.clone()
+    };
+    for (rows, received) in [
+        (vec![forgotten], Some(own.cookie.expose())),
+        (vec![own.known.clone()], Some(stranger.cookie.expose())),
+        (vec![own.known.clone()], Some("abc")),
+        (vec![own.known.clone()], Some("")),
+        (vec![own.known.clone()], None),
+        (vec![], Some(own.cookie.expose())),
+    ] {
+        assert!(
+            device::rotate(&rows, received, now).is_none(),
+            "{received:?}"
+        );
     }
 }
 
@@ -950,6 +1010,10 @@ mod mail_content {
             ("https://app.example.com", "/a b", false),
             ("https://app.example.com", "/a\"onclick=", false),
             ("https://app.example.com", "/<a>", false),
+            // The part before `@` is not the host, and a port is not a host.
+            ("http://localhost:80@evil.example", "/x", false),
+            ("https://app.example.com@evil.example", "/x", false),
+            ("https://:443", "/x", false),
         ] {
             let link = LinkUrl::new(base, route, &token);
             assert_eq!(link.is_ok(), ok, "{base} {route}");

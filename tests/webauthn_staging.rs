@@ -22,6 +22,7 @@ fn credential(user: &UserHandle, id: u8) -> Credential {
         last_used_at: None,
         discoverable: false,
         rp_id: "example.com".to_owned(),
+        aaguid: None,
     }
 }
 

@@ -23,4 +23,6 @@ the 7-day cooldown on 2026-12-08, as an urgent fix.
 
 `src/password.rs` hashes a password with SHA-1 for the Pwned Passwords range query: the API defines SHA-1, only the
 first five hex characters leave the process, and the digest is never stored (passwords are stored with Argon2id). The
-line carries `scan:ignore RS007` and `scan:ignore RS026` with that reason.
+line above it carries `omma:ignore` for `rust-weak-hash` and `rust-password-digest` with that reason.
+
+The two advisories above are also ignored in `ommascan.toml`, until the expiry date written there.

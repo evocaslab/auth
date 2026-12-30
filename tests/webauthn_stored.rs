@@ -7,8 +7,8 @@ mod authenticator;
 
 use auth::Error;
 use auth::webauthn::{
-    Authenticated, Credential, CredentialStore as _, MemoryStore, Passwordless, PasswordlessError,
-    RelyingParty, UserHandle, UserInfo, upgrade_public_key,
+    Aaguid, Attachment, Authenticated, Credential, CredentialStore as _, MemoryStore, Passwordless,
+    PasswordlessError, RelyingParty, Transport, UserHandle, UserInfo, upgrade_public_key,
 };
 use authenticator::{Authenticator, ORIGIN, RP_ID};
 use serde_json::{Value, json};
@@ -69,6 +69,8 @@ fn row(name: &str) -> (Credential, Authenticator) {
         last_used_at: None,
         discoverable: discoverable.parse().unwrap(),
         rp_id: RP_ID.to_owned(),
+        // Stored before the column existed.
+        aaguid: None,
     };
     (credential, authenticator)
 }
@@ -150,7 +152,10 @@ fn signs_in_as_second_factor(name: &str) {
     );
 
     let replayed = stores.login(&key, counter, Some(&owner()), UP);
-    assert!(matches!(replayed, Err(Error::WebAuthn(_))), "{replayed:?}");
+    assert!(
+        matches!(replayed, Err(Error::CounterRegression)),
+        "{replayed:?}"
+    );
 }
 
 #[test]
@@ -743,8 +748,20 @@ fn the_relying_party_refuses_what_is_not_a_domain_or_an_origin() {
         "https://example.com?x=1",
         "https://user@example.com",
         "",
+        // Plain http is for loopback development only.
+        "http://example.com",
+        "http://localhost.example.com",
+        "http://192.168.1.10",
     ] {
         assert!(rp().with_origins(&[origin]).is_err(), "{origin:?}");
+    }
+    for origin in [
+        "http://localhost:3000",
+        "http://app.localhost",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ] {
+        assert!(rp().with_origins(&[origin]).is_ok(), "{origin:?}");
     }
 }
 
@@ -808,4 +825,166 @@ fn a_stored_credential_id_cannot_be_registered_again() {
     );
     assert!(matches!(result, Err(Error::WebAuthn(_))), "{result:?}");
     assert_eq!(stores.stored(&credential.id), credential);
+}
+
+// What a key is: the AAGUID captured at registration and the plain words for attachment and transports. Display
+// only, so every registration and sign-in here succeeds whatever the model is.
+
+/// An entry of the bundled list (`src/webauthn/aaguid.txt`).
+const BIO: [u8; 16] = [
+    0xd8, 0x52, 0x2d, 0x9f, 0x57, 0x5b, 0x48, 0x66, 0x88, 0xa9, 0xba, 0x99, 0xfa, 0x02, 0xf3, 0x5b,
+];
+/// User present and verified, with attested credential data.
+const UP_UV_AT: u8 = 0x45;
+
+fn register(
+    key: &Authenticator,
+    passkey: bool,
+    transports: &[&str],
+    attachment: Option<&str>,
+) -> (Stores, UserHandle, Credential) {
+    let rp = rp();
+    let mut stores = Stores::default();
+    let handle = UserHandle::generate();
+    let user = UserInfo {
+        handle: &handle,
+        name: "user@example.com",
+        display_name: None,
+    };
+    let options = if passkey {
+        rp.start_passkey_registration(&stores.credentials, &mut stores.ceremonies, &user)
+    } else {
+        rp.start_registration(&stores.credentials, &mut stores.ceremonies, &user)
+    }
+    .unwrap();
+    let response = key.register(&options, UP_UV_AT, transports, attachment);
+    let finish = if passkey {
+        RelyingParty::finish_passkey_registration::<MemoryStore, MemoryStore>
+    } else {
+        RelyingParty::finish_registration::<MemoryStore, MemoryStore>
+    };
+    let saved = finish(
+        &rp,
+        &mut stores.credentials,
+        &mut stores.ceremonies,
+        &handle,
+        response.as_bytes(),
+        "key",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(stores.stored(&saved.id), saved);
+    (stores, handle, saved)
+}
+
+fn signs_in(mut stores: Stores, user: &UserHandle, key: &Authenticator) -> Credential {
+    let options = rp()
+        .start_authentication(&stores.credentials, &mut stores.ceremonies, user)
+        .unwrap();
+    let response = key.assert(&options, 1, Some(user.as_bytes()), 0x05);
+    let done = rp()
+        .finish_authentication(
+            &mut stores.credentials,
+            &mut stores.ceremonies,
+            user,
+            response.as_bytes(),
+            now(),
+        )
+        .unwrap();
+    stores.stored(&done.credential_id)
+}
+
+#[test]
+fn registration_captures_a_known_model() {
+    for passkey in [false, true] {
+        let mut key = Authenticator::es256(1);
+        key.aaguid = BIO;
+        let (stores, user, saved) = register(&key, passkey, &["usb"], Some("cross-platform"));
+
+        assert_eq!(saved.aaguid, Aaguid::from_bytes(&BIO));
+        assert_eq!(
+            saved.aaguid.unwrap().to_string(),
+            "d8522d9f-575b-4866-88a9-ba99fa02f35b"
+        );
+        assert_eq!(saved.model_name(), Some("YubiKey Bio Series"));
+        if !passkey {
+            assert_eq!(signs_in(stores, &user, &key).aaguid, saved.aaguid);
+        }
+    }
+}
+
+#[test]
+fn an_unknown_model_stays_unknown() {
+    let mut key = Authenticator::es256(2);
+    key.aaguid = [7; 16];
+    let (_, _, saved) = register(&key, false, &[], None);
+
+    assert_eq!(saved.aaguid, Aaguid::from_bytes(&[7; 16]));
+    assert_eq!(saved.model_name(), None);
+}
+
+#[test]
+fn a_zero_aaguid_is_not_stored() {
+    let (_, _, saved) = register(&Authenticator::es256(3), false, &[], None);
+
+    assert_eq!(saved.aaguid, None);
+    assert_eq!(saved.model_name(), None);
+}
+
+#[test]
+fn attachment_and_transports_read_in_plain_words() {
+    let (_, _, platform) = register(
+        &Authenticator::es256(4),
+        false,
+        &["internal", "hybrid", "future"],
+        Some("platform"),
+    );
+    assert_eq!(platform.attachment(), Some(Attachment::Platform));
+    assert_eq!(
+        platform.transport_hints(),
+        [Transport::Hybrid, Transport::Internal]
+    );
+    assert_eq!(Attachment::Platform.to_string(), "built into the device");
+
+    let (_, _, roaming) = register(
+        &Authenticator::es256(5),
+        false,
+        &["usb", "nfc"],
+        Some("cross-platform"),
+    );
+    assert_eq!(roaming.attachment(), Some(Attachment::CrossPlatform));
+    let words: Vec<String> = roaming
+        .transport_hints()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(words, ["NFC", "USB"]);
+}
+
+/// A row stored before the `aaguid` column reads as NULL: it has no model and still signs in.
+#[test]
+fn a_row_without_the_aaguid_column_signs_in() {
+    let mut key = Authenticator::es256(6);
+    key.aaguid = BIO;
+    let (_, user, saved) = register(&key, false, &["usb"], None);
+    let old = Credential {
+        aaguid: None,
+        ..saved
+    };
+    let stores = Stores::holding(&old);
+
+    assert_eq!(old.model_name(), None);
+    assert_eq!(old.attachment(), None);
+    assert_eq!(signs_in(stores, &user, &key).aaguid, None);
+}
+
+#[test]
+fn an_unreadable_state_has_no_attachment() {
+    let (_, _, saved) = register(&Authenticator::es256(8), false, &[], Some("platform"));
+    let broken = Credential {
+        state: Vec::new(),
+        ..saved
+    };
+
+    assert_eq!(broken.attachment(), None);
 }
