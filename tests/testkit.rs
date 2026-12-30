@@ -569,6 +569,16 @@ fn a_busy_machine_is_not_a_difference_in_cost() {
 }
 
 #[test]
+fn debug_of_credentials_hides_the_password() {
+    let who = Credentials {
+        login: "pat@example.com".to_owned(),
+        password: PASSWORD.to_owned(),
+    };
+    let shown = format!("{who:?}");
+    assert!(!shown.contains(PASSWORD), "password printed: {shown}");
+}
+
+#[test]
 fn a_dearer_locked_account_shows_in_the_timing() {
     // Only the locked known login pays, on every request.
     let report = timing_of(&|login, sent| login == "pat@example.com" && sent > 6);

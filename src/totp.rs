@@ -83,14 +83,15 @@ impl Secret {
 
     /// The step whose code matches `code`, if valid within the skew window around `at_unix`.
     ///
-    /// Spaces and dashes in `code` are ignored. All steps of the window are compared in constant
-    /// time. Replay protection is the caller's job, see [`Secret::check_after`].
+    /// Whitespace and dashes in `code` are ignored; any other character refuses it
+    /// ([`looks_like_code`]). All steps of the window are compared in constant time. Replay
+    /// protection is the caller's job, see [`Secret::check_after`].
     #[must_use]
     pub fn check(&self, code: &str, at_unix: u64) -> Option<u64> {
-        let typed = normalize_code(code);
-        if typed.len() != DIGITS {
+        if !looks_like_code(code) {
             return None;
         }
+        let typed = normalize_code(code);
         let now_step = at_unix / STEP_SECONDS;
         let mut found = None;
         for step in now_step.saturating_sub(SKEW)..=now_step + SKEW {
@@ -151,12 +152,12 @@ pub fn normalize_code(code: &str) -> String {
 }
 
 /// Whether what the user typed in one "code" field is an authenticator code: exactly [`DIGITS`]
-/// digits once spaces and dashes are dropped. Anything else is tried as a recovery code
+/// digits once whitespace and dashes are dropped. Anything else is tried as a recovery code
 /// ([`crate::recovery::matches`]), so one field serves both.
 #[must_use]
 pub fn looks_like_code(typed: &str) -> bool {
     let mut digits = 0_usize;
-    for c in typed.chars().filter(|c| !matches!(c, ' ' | '-')) {
+    for c in typed.chars().filter(|c| !c.is_whitespace() && *c != '-') {
         if !c.is_ascii_digit() {
             return false;
         }
@@ -273,6 +274,28 @@ mod tests {
         }
         for no in ["12345", "1234567", "abcde-fghij", "12345a", "", "١٢٣٤٥٦"] {
             assert!(!looks_like_code(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_among_other_characters_is_not_a_code() {
+        let secret = Secret::generate();
+        let code = secret.code_at(90_000);
+        let (head, tail) = code.split_at(3);
+        for typed in [
+            format!("{head} {tail}"),
+            format!("{head}-{tail}"),
+            format!(" {code}\n"),
+        ] {
+            assert!(secret.check(&typed, 90_000).is_some(), "{typed:?}");
+        }
+        for junk in [
+            format!("{head}x{tail}"),
+            format!("code: {code}"),
+            format!("{code}."),
+            format!("{code}\0"),
+        ] {
+            assert!(secret.check(&junk, 90_000).is_none(), "{junk:?}");
         }
     }
 

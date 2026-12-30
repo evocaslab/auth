@@ -162,6 +162,44 @@ fn the_removal_guard_counts_under_the_removed_keys_rp_id() {
         Factor::Passkey,
         "old.example.org"
     ));
+    // A passkey without an RP ID works on no address: removing it loses nothing, passwordless or not.
+    let per_rp = [
+        RpIdKeys {
+            rp_id: A,
+            keys: 1,
+            passkeys: 1,
+        },
+        RpIdKeys {
+            rp_id: B,
+            keys: 0,
+            passkeys: 0,
+        },
+        RpIdKeys {
+            rp_id: "",
+            keys: 1,
+            passkeys: 1,
+        },
+    ];
+    assert!(removable(false, true, &per_rp, Factor::Passkey, ""));
+    // A blank RP ID written as a space or a dot is still blank, so no key is left to sign in with.
+    for blank in [" ", "."] {
+        let per_rp = [
+            RpIdKeys {
+                rp_id: A,
+                keys: 1,
+                passkeys: 0,
+            },
+            RpIdKeys {
+                rp_id: blank,
+                keys: 1,
+                passkeys: 0,
+            },
+        ];
+        assert!(
+            !removable(false, false, &per_rp, Factor::WebAuthn, A),
+            "{blank:?}"
+        );
+    }
     // TOTP may go while a key exists on any address.
     let enrolled = Enrolled {
         totp: true,

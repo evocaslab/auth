@@ -289,4 +289,4 @@ Items 1 to 4 become backlog items here (at most four, the first one small).
 18. Have I Been Pwned, Pwned Passwords range API and padding: <https://haveibeenpwned.com/API/v3>,
     <https://www.troyhunt.com/enhancing-pwned-passwords-privacy-with-padding/>, search summary 2026-11-29.
 19. Related HQ notes: `docs/design/session-scoped-downgrade.md`, `docs/reviews/2026-11-04-auth-mfa-passkeys-sso.md`,
-    `practices/auth-and-security.md` in evocaslab/hq.
+    HQ's `practices/auth-and-security.md`.

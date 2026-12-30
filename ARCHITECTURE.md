@@ -1,15 +1,15 @@
 # Architecture
 
-Reviewed against the code on 2026-12-21.
+Reviewed against the code on 2026-12-27.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
-evocaslab apps (HQ web, optiomni, teleporto and others). It runs inside the app's process, stores nothing durable
+evocaslab apps. It runs inside the app's process, stores nothing durable
 (counters and pending sign-ins live in memory) and reads no clock; the app supplies storage (two small traits for WebAuthn) and the time.
 It is delivered as a git tag and, once the release workflow's publish job is switched on, as `evocaslab-auth` on
 crates.io.
 
 Colours repeat what the shapes already say (person: stadium, service: box, store: cylinder, external: dashed outline),
-see the [palette](https://github.com/evocaslab/hq/blob/main/practices/architecture-diagrams.md#colour).
+see the [palette](https://hq.evocaslab.com/id/P-2zr3q/architecture-diagrams#colour).
 
 ## Context
 
@@ -80,7 +80,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/password.rs` | Argon2id `Hasher`: hash, verify, burn; `Policy`; `pwned` (range-API `Query` and `count`, no HTTP) |
 | `src/email.rs` | e-mail address normalisation |
 | `src/email_link.rs` | one-time e-mail links: `Purpose`, `issue` -> `Issued` (token, binding, code, `Stored` row), `check` -> `Outcome`; pure |
-| `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `alert`; pure |
+| `src/device.rs` | known devices for the new-device alert: `issue` (cookie, `KnownDevice` row), `classify` -> `Seen`, `rotate`, `alert`; pure |
 | `src/mail.rs` | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), redacting `LinkUrl`; pure, sends nothing |
 | `src/secret.rs` | secrets at rest: `Key` and subkeys; `SecretRing` (one active key, old read-only keys, `reencrypt`) |
 | `src/sealed.rs` | files at rest: `seal` / `open` under a data key per item, wrapped by `Key`; `Context` of ids; pure, the app stores `Sealed` |
@@ -88,6 +88,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `src/token.rs` | opaque 256-bit tokens; only the digest is stored |
 | `src/session.rs` | session expiry: `Policy` (idle timeout, absolute lifetime), `check` -> `Status`, `cutoffs` for cleanup; keeps no session, pure |
 | `src/session_cap.rs` | a session's limit: `Class`, `Cap` (`narrow`, `allows`, `permits`, `limit`), the column text; no storage, no clock, pure |
+| `src/risk.rs` | risk-based step-up: `assess(Observed, hints, Limits, now)` -> `Demand` and reasons, `methods`; the strictest rule wins, pure |
 | `src/access.rs` | feature `access`: generic pure access evaluator over `Action` (`Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, `may_manage_user`) and `laws` test kit |
 | `src/throttle.rs` | `Throttle`, `LockoutPolicy`, `PendingStore` (password passed, code not yet) |
 | `src/totp.rs` | TOTP seed and code check with replay guard; QR output under feature `qr` |
@@ -106,6 +107,7 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 | `tests/sign_in.rs` | the sign-in engine's rules, each as an attack that must fail |
 | `tests/sign_in_properties.rs` | random operation sequences against the engine's pending-sign-in rules |
 | `tests/session_cap.rs` | the cap's laws, one test each, over every cap and class |
+| `tests/risk.rs` | the risk rule table and its properties over every case: signals never lower the demand |
 | `tests/access.rs` | feature `access`: the six `access::laws` over a sample `Action` catalogue, plus admin/cap and cycle checks |
 | `tests/sealed.rs` | sealed files: round trip, tampering, wrong key, label or context, and the stored layout (a vector made with libsodium) |
 | `tests/secret_ring.rs` | master-key ring: unknown id, old key decrypts, rotation round trip, redacted `Debug` |
@@ -132,7 +134,8 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
   person's account, and a pending sign-in never changes factors once one is confirmed (`tests/sign_in.rs`).
 - No module reads the clock, the environment or a database: the app passes `now` and implements the traits. One
   exception: a WebAuthn ceremony expires after five minutes of the system clock (`src/webauthn.rs`). The `testkit` feature also times sign-in calls for its
-  same-cost check (`src/testkit.rs`).
+  same-cost check (`src/testkit.rs`), and its replacement checks default `App::now_unix` to the system clock for
+  apps without a fake one (`src/testkit/replace.rs`). `scripts/docs/boundaries.sh` allows exactly these lines.
 - A stored credential signs in only for the user it belongs to: the WebAuthn library checks neither the owner nor the
   user handle, `src/webauthn.rs` does (`tests/webauthn.rs`, `tests/webauthn_stored.rs`).
 - A row stored by an older version keeps signing in, or fails with `Error::UnsupportedCredential` (Ed25519, RSA over
@@ -146,8 +149,9 @@ One row per file; `tests/architecture_pins.rs` fails when a `src/*.rs` or `tests
 - An e-mail link serves one purpose; a sign-in link needs the asking browser's binding and only replaces the password
   step: `decide_login(Login::EmailLink, ..)` is `decide`, and no link outcome becomes a step-up `Grant`
   (`tests/practices.rs`, `tests/policy_tables.rs`).
-- A new-device alert follows only a successful sign-in from a browser without a known, recent device cookie; a failed
-  attempt never alerts (`tests/practices.rs`, `tests/policy_tables.rs`).
+- A new-device alert follows only a successful sign-in, or a right password with a failed second factor, from a
+  browser without a known, recent device cookie; a wrong password never alerts, and a rotated cookie's old value is no
+  longer known (`tests/practices.rs`, `tests/policy_tables.rs`).
 - A provider sign-in is keyed by (`iss`, `sub`) and never links by e-mail; a provider's MFA counts only from an issuer
   the app trusts, with `amr`/`acr` and a fresh `auth_time`; otherwise the second factor is decided as after a password
   (`src/federation.rs` tests, `tests/practices.rs`).
@@ -177,13 +181,13 @@ is in none of them or a listed module is gone. Dependency direction: `factors` a
 | identity | `password`, `email`, `secret`, `sealed`, `key_ring`, `random`, `hmac`, `error` | user, password, secret, sealed item, key ring |
 | factors | `second_factor`, `admin_reset`, `totp`, `recovery`, `webauthn`, `step_up`, `federation`, `oidc` | factor, code, claim, provider identity |
 | sessions | `token`, `throttle`, `readiness`, `email_link`, `device`, `mail`, `session`, `session_cap`, `access`, `axum` | token, session, session cap, access, e-mail link, known device, mail |
-| flow | `sign_in`, `testkit` | pending sign-in, second step |
+| flow | `sign_in`, `risk`, `testkit` | pending sign-in, second step, demand |
 <!-- context-map:end -->
 
 ## Vocabulary
 
 One bounded context: the library's words are fixed here, and a caller keeps its own meaning for the same word
-([HQ service-boundaries](https://github.com/evocaslab/hq/blob/main/practices/service-boundaries.md)). Nothing is split.
+([HQ service-boundaries](https://hq.evocaslab.com/id/P-gjv9z/service-boundaries)). Nothing is split.
 
 | Word | Inside `auth` | In the calling app |
 | --- | --- | --- |
@@ -201,7 +205,8 @@ One bounded context: the library's words are fixed here, and a caller keeps its 
 | factor | a way to prove identity (`second_factor`): TOTP, security key, recovery code | what the sign-in screen offers and the account settings list |
 | user | an opaque id passed in (the `webauthn` user handle) | the account row |
 | code | a TOTP code (6 digits) or a recovery code (ten symbols), told apart by module | what the user types into one box |
-| known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and only a successful sign-in from a new or cookie-less browser alerts | the `__Host-device` cookie, the per-user device table, the alert mail and its "this was not me" link |
+| known device | `device::KnownDevice`: the digest of a long-lived device cookie with first and last seen; `device::classify` gives `Known`, `New` or `Missing`, and a successful sign-in or a failed second factor from a new or cookie-less browser alerts | the per-account `__Host-device-…` cookie, the per-user device table, the alert mail and its "this was not me" link |
+| demand | `risk::Demand`: none, step-up, strong step-up, sign in again; signals only raise it | the class of each action, the hint sources, the prompt and the log of reasons |
 | e-mail link | a one-time link with one `email_link::Purpose` (verify, reset, sign-in, invite, revoke-all); proves "reads this mailbox now"; a sign-in link is a first factor only and bound to the asking browser | the mail, the confirm page and its `POST`, the stored row and the conditional `UPDATE` that spends it |
 | mail | content only: `mail::render(MailKind, &Context)` gives `Rendered` (subject, text, HTML); `mail::LinkUrl` holds the token in the fragment and redacts it in `Debug` and `Display` | the message, its sender, outbox, provider and retries (the shared mail crate) |
 | breached password | a password whose SHA-1 is in the Pwned Passwords corpus (`password::pwned::count` is `Some`) | the app's HTTP call to the range API and its fail-open rule |

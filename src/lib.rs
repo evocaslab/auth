@@ -23,8 +23,9 @@
 //! | [`session_cap`] | a session that holds less than its user: `Cap` over permission `Class`es, `narrow`, `permits`, `limit`, a column text | access is rights ∩ cap, administrators included; no operation widens a cap; unknown text is refused |
 //! | `access` (feature `access`) | pure access evaluator generic over `Action`: `Directory`, `Membership`, `Assignment`, `Scope`, `Place`, `Rights`, delegation checks, role `Template`s copied into a tenant, and `laws` test kit | default deny, unknown names grant nothing, order-free union, subtree scope, grant only what you hold |
 //! | [`step_up`] | `StepUp`: password, TOTP code or fresh passkey assertion, typed `Outcome` | a TOTP code is accepted once; a stale assertion is refused |
+//! | [`risk`] | how much proof a request asks for: `assess` -> `Demand` with reasons, `methods` | signals only raise the demand; only a fresh step-up grant satisfies it; unknown is the worst value |
 //! | [`email_link`] | one-time e-mail links: `Purpose`, `issue`, `check` -> `Outcome`; sign-in links bound to the asking browser, 8-digit code; `RevokeAll` for "this was not me" | `GET` never spends; a sign-in link is a first factor only; 5 wrong codes kill the link |
-//! | [`device`] | known devices for the new-device alert: `issue` a device cookie, `classify` -> `Seen` (`Known`, `New`, `Missing`), `alert` | only a successful sign-in alerts; digests only; forgotten after 400 days |
+//! | [`device`] | known devices for the new-device alert: `issue` a device cookie, `classify` -> `Seen` (`Known`, `New`, `Missing`), `rotate`, `alert` | a wrong password never alerts; digests only; forgotten after 400 days |
 //! | [`mail`] | the content of the library's mails: `MailKind`, `render` -> `Rendered` (subject, text, HTML), `LinkUrl` | token in the fragment; `Debug` and `Display` never show it; subject at most 78 characters, no secret |
 //! | [`federation`] | provider sign-in rules: `Identity` (`iss`, `sub`), `decide_sign_in`, `may_link`, `may_unlink`, `assurance` | never a key or a link by e-mail; link only from a fresh, uncapped session; MFA trusted only from a named issuer with fresh claims |
 //! | `oidc` (feature `oidc`) | `OpenID` Connect relying party: `Provider::begin`, `finish`, `begin_step_up`, single-use `Pending` | PKCE S256, one-use state and nonce, `iss`/`aud`/`exp`/signature checked, RS256 and ES256 only, step-up needs an `auth_time` under ten minutes old |
@@ -67,6 +68,7 @@ pub mod password;
 pub mod random;
 pub mod readiness;
 pub mod recovery;
+pub mod risk;
 pub mod sealed;
 pub mod second_factor;
 pub mod secret;

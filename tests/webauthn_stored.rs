@@ -152,7 +152,10 @@ fn signs_in_as_second_factor(name: &str) {
     );
 
     let replayed = stores.login(&key, counter, Some(&owner()), UP);
-    assert!(matches!(replayed, Err(Error::WebAuthn(_))), "{replayed:?}");
+    assert!(
+        matches!(replayed, Err(Error::CounterRegression)),
+        "{replayed:?}"
+    );
 }
 
 #[test]
@@ -745,8 +748,20 @@ fn the_relying_party_refuses_what_is_not_a_domain_or_an_origin() {
         "https://example.com?x=1",
         "https://user@example.com",
         "",
+        // Plain http is for loopback development only.
+        "http://example.com",
+        "http://localhost.example.com",
+        "http://192.168.1.10",
     ] {
         assert!(rp().with_origins(&[origin]).is_err(), "{origin:?}");
+    }
+    for origin in [
+        "http://localhost:3000",
+        "http://app.localhost",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ] {
+        assert!(rp().with_origins(&[origin]).is_ok(), "{origin:?}");
     }
 }
 

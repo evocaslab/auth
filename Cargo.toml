@@ -8,9 +8,10 @@ rust-version = "1.99.1"
 description = "evocaslab auth primitives: Argon2id passwords, TOTP, WebAuthn, second-factor policy, tokens, recovery codes, throttles, secrets at rest, e-mail"
 repository = "https://github.com/evocaslab/auth"
 license = "MIT OR Apache-2.0"
-readme = "README.md"
+# The registry page: a short text with absolute links only (README.md uses relative ones).
+readme = "docs/crates-io.md"
 # The crate on the registry carries the library and its texts, not the repo tooling.
-include = ["/src", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE*", "/LICENSES/MPL-2.0.txt"]
+include = ["/src", "/docs/crates-io.md", "/CHANGELOG.md","/SECURITY.md", "/LICENSE*", "/LICENSES/MPL-2.0.txt"]
 
 [lib]
 name = "auth"
