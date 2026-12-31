@@ -29,5 +29,4 @@ number) its Given/When/Then lines and the test that proves them.
 | 20 | end a signed-in session after a pause and after an absolute time, and delete the expired rows | a forgotten or stolen session stops working, however busy it is kept | `session` |
 | 21 | keep an uploaded file encrypted in the database | a dump alone shows nothing, a row moved elsewhere does not open, and a key rotation need not re-encrypt the content | `sealed` |
 
-Out of scope: storage, HTTP routes, sessions middleware, sending mail, and the federation protocols (the OAuth and OIDC
-flow and ID token checks, until the planned `oidc` feature; SAML). The app builds those on top; [examples/](../examples) shows a login and a second-factor flow.
+Out of scope: storage, HTTP routes, sending mail, and SAML (sessions middleware is in the optional `axum` feature, and the OIDC flow and ID token checks are in the optional `oidc` feature). The app builds those on top; [examples/](../examples) shows a login and a second-factor flow.
