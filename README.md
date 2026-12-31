@@ -59,6 +59,7 @@ auth = { git = "https://github.com/evocaslab/auth", tag = "v0.12.0", package = "
 
 ## Use
 
+Other libraries and when to pick one instead: [WHY.md](WHY.md).
 What it is for, step by step: [docs/use-cases.md](docs/use-cases.md). Who needs what, with the test of each story:
 [docs/user-stories.md](docs/user-stories.md). How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). Name and colours:
 [docs/brand.md](docs/brand.md), defined in [brand/brand.yaml](brand/brand.yaml).
