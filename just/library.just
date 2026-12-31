@@ -8,7 +8,7 @@ dev-build *args:
 # A library has no app to run
 [group('dev')]
 dev-run *args:
-    @echo "n/a: library, try 'cargo run --example compare'"
+    @echo "n/a: library, try 'cargo run --example login'"
 
 # Check the public API against the latest tag (cargo-semver-checks); skipped before the first release
 [group('quality')]
