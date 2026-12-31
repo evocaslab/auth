@@ -43,7 +43,6 @@ Opened on 2026-12-31:
   [Better Auth RS](https://github.com/better-auth-rs/better-auth-rs), [Torii](https://github.com/cmackenzie1/torii-rs),
   [auth-framework](https://github.com/ciresnave/auth-framework),
   [axum-login](https://github.com/maxcountryman/axum-login) and [webauthn-rs](https://github.com/kanidm/webauthn-rs).
-- crates.io for release versions, also of [authx-core](https://crates.io/crates/authx-core) and
-  [totp-rs](https://crates.io/crates/totp-rs).
+- [totp-rs](https://github.com/constantoine/totp-rs), its repository description.
 
 The alternatives' behaviour is taken from their own descriptions; their code was not reviewed. Other libraries may exist.
