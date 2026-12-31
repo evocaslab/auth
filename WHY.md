@@ -45,4 +45,8 @@ Opened on 2026-12-31:
   [axum-login](https://github.com/maxcountryman/axum-login) and [webauthn-rs](https://github.com/kanidm/webauthn-rs).
 - [totp-rs](https://github.com/constantoine/totp-rs), its repository description.
 
-The alternatives' behaviour is taken from their own descriptions; their code was not reviewed. Other libraries may exist.
+The alternatives' behaviour is taken from their own descriptions; their code was not reviewed.
+
+The candidates came from web research and from GitHub repository searches for "rust authentication library totp passkeys" and "rust auth
+framework second factor" (both searches returned nothing). Only pages that were opened are
+listed. Other libraries may exist.
