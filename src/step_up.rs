@@ -385,6 +385,23 @@ mod tests {
     }
 
     #[test]
+    fn a_totp_checked_before_the_unix_epoch_is_refused() {
+        let h = hasher();
+        let secret = Secret::generate();
+        let who = Credentials {
+            hasher: &h,
+            password_hash: None,
+            totp: Some(&secret),
+            totp_last_step: None,
+        };
+        // The code of the first step, so a time clamped to zero would be granted.
+        assert_eq!(
+            step_up().check(&Proof::Totp(&secret.code_at(0)), &who, at(-1)),
+            Outcome::Refused(Refusal::Wrong)
+        );
+    }
+
+    #[test]
     fn a_wrong_or_missing_totp_is_refused() {
         let h = hasher();
         let secret = Secret::generate();
