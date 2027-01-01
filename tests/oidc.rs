@@ -419,6 +419,17 @@ fn pending_login_older_than_the_ttl_is_refused() {
 }
 
 #[test]
+fn pending_login_from_the_future_is_refused() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    let provider = issuer.provider();
+    // One second more than the 60 s of clock skew that is allowed.
+    let (url, pending) = provider.begin(now() + Duration::seconds(61));
+    let callback = issuer.authorize(&url, "subject-1", |_| {});
+    let result = provider.finish(pending, &callback, now(), &http(&issuer));
+    assert_eq!(result, Err(Error::PendingExpired));
+}
+
+#[test]
 fn wrong_iss_is_refused() {
     let issuer = Issuer::new(ISS_A, Key::es256(7));
     let result = sign_in(&issuer, &issuer.provider(), |s| {

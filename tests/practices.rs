@@ -283,6 +283,10 @@ fn enrollment_qr_renders() {
     assert!(auth::totp::qr_svg(&url).unwrap().starts_with("<svg"));
     assert!(auth::totp::qr_text(&url).unwrap().contains('█'));
     assert!(auth::totp::qr_svg(&"x".repeat(10_000)).is_err());
+    assert_eq!(
+        auth::totp::qr_text(&"x".repeat(10_000)),
+        Err(auth::Error::Qr)
+    );
 }
 
 // --- tokens ------------------------------------------------------------------------------------
@@ -781,6 +785,10 @@ fn bad_shapes_are_refused() {
         "<a@example.com>",
         "ä@example.com",
         "a@example.com\u{a0}b",
+        // Fullwidth characters that the IDNA mapping turns into `@`, `<` and `,`.
+        "a@evil\u{ff20}example.com",
+        "a@evil\u{ff1c}example.com",
+        "a@evil\u{ff0c}example.com",
     ] {
         assert!(
             matches!(email::normalize(bad), Err(Error::Email(_))),

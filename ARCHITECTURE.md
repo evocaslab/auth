@@ -1,12 +1,11 @@
 # Architecture
 
-Reviewed against the code on 2026-12-27.
+Reviewed against the code on 2027-01-01.
 
 `auth` is a shared Rust library: the building blocks of a web login with a mandatory second factor, used by the
 evocaslab apps. It runs inside the app's process, stores nothing durable
 (counters and pending sign-ins live in memory) and reads no clock; the app supplies storage (two small traits for WebAuthn) and the time.
-It is delivered as a git tag and, once the release workflow's publish job is switched on, as `evocaslab-auth` on
-crates.io.
+It is delivered as a git tag and as `evocaslab-auth` on crates.io.
 
 Colours repeat what the shapes already say (person: stadium, service: box, store: cylinder, external: dashed outline),
 see the [palette](https://hq.evocaslab.com/id/P-2zr3q/architecture-diagrams#colour).
@@ -56,7 +55,7 @@ The library is not a runnable unit: it owns no storage and no clock. The two sto
 | Feature | Adds | Pulls in |
 | --- | --- | --- |
 | `qr` | `totp::qr_svg`, `totp::qr_text` (QR codes for TOTP enrolment) | `qrcodegen` |
-| `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn-rs-core`, `p256`, `p384`, `url`, `serde`, `serde_json` |
+| `webauthn` | the `webauthn` module: ceremonies for security keys and passkeys | `webauthn-rs-core`, `serde_cbor_2`, `p256`, `p384`, `url`, `serde`, `serde_json` |
 | `oidc` | the `oidc` module: OpenID Connect relying party (PKCE, `state`, `nonce`, ID token checks, step-up by `max_age`) | `openidconnect`, `chrono`, `serde`, `serde_json` |
 | `axum` | the `axum` module: generic cookie-session glue for axum 0.8 (extractor helpers, middleware, cookies) | `axum`, `axum-extra` |
 | `testkit` | the `testkit` module: attack checks an app runs against its own sign-in routes | nothing |
