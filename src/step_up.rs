@@ -221,7 +221,7 @@ impl StepUp {
 
     /// The methods the user can use right now: allowed here and set up. `has_passkey` is whether
     /// the user has a registered security key or passkey; with several relying parties, one of the current
-    /// RP ID (`webauthn::KeyCounts::webauthn > 0`). Use it to build the prompt.
+    /// RP ID (see `webauthn::KeyCounts::webauthn`). Use it to build the prompt.
     #[must_use]
     pub fn available(&self, who: &Credentials<'_>, has_passkey: bool) -> Vec<Method> {
         self.methods

@@ -28,8 +28,9 @@ pub enum Error {
     Cap,
     /// The text is not an acceptable e-mail address; the text says which rule, fit to show the user.
     Email(&'static str),
-    /// A WebAuthn ceremony or response was refused (malformed, expired, wrong origin, bad signature, replayed
-    /// counter, unknown credential); the text names the check and is for logs, not for the user.
+    /// A WebAuthn ceremony or response was refused (malformed, expired, wrong origin, bad signature, reused
+    /// ceremony, unknown credential); the text names the check and is for logs, not for the user. A signature
+    /// counter that did not grow is [`Error::CounterRegression`].
     WebAuthn(String),
     /// A verified assertion whose signature counter did not grow: a cloned authenticator. Count it as
     /// a failed login, and tell the account owner.

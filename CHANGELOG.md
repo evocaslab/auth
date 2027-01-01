@@ -6,6 +6,15 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Fixed: the sliding session cookie of `require_auth`
+
+- The refreshed cookie is percent-encoded, as `CookieJar` reads it, so a token with `%`, `;`, spaces or non-ASCII text
+  no longer changes on refresh.
+- A handler's own `Set-Cookie` is recognised by its parsed name, so the refresh no longer overwrites a logout written
+  in another spelling.
+- Docs corrected: device cookie attributes, `has_passkey` on the legacy RP ID, what `raise` and the throttle do, where
+  the system clock is read.
+
 ### Added: risk-based step-up
 
 - `risk::assess(Observed, hints, Limits, now)` answers how much proof a request asks for, and `risk::methods` which
