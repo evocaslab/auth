@@ -213,6 +213,66 @@ fn a_stored_ed25519_credential_is_refused_with_its_own_error() {
 }
 
 #[test]
+fn a_damaged_ed25519_row_is_corrupt_not_unsupported() {
+    let corrupt = Error::WebAuthn("stored credential is corrupt".to_owned());
+    let (credential, key) = row("ed25519");
+    assert_eq!(credential.public_key.len(), 35);
+
+    let truncated = credential.public_key[..34].to_vec();
+    let mut trailing = credential.public_key.clone();
+    trailing.push(0);
+    let mut bad_protect = credential.public_key.clone();
+    bad_protect[33] = 4;
+    let mut missing_hmac_bool = credential.public_key.clone();
+    missing_hmac_bool[34] = 1;
+    let mut bad_hmac_bool = missing_hmac_bool.clone();
+    bad_hmac_bool.push(2);
+
+    for blob in [
+        vec![0x00],
+        vec![0x00, 0xff],
+        truncated.clone(),
+        trailing,
+        bad_protect,
+        missing_hmac_bool,
+        bad_hmac_bool,
+    ] {
+        let result = upgrade_public_key(&blob);
+        assert_eq!(result, Err(corrupt.clone()), "{blob:?}");
+    }
+
+    let mut valid_with_hmac = credential.public_key.clone();
+    valid_with_hmac[33] = 3;
+    valid_with_hmac[34] = 1;
+    valid_with_hmac.push(1);
+    assert_eq!(
+        upgrade_public_key(&valid_with_hmac),
+        Err(Error::UnsupportedCredential)
+    );
+
+    let damaged = Credential {
+        public_key: truncated,
+        ..credential
+    };
+    let mut stores = Stores::holding(&damaged);
+    let options = register_options(&mut stores, &owner(), false);
+    let excluded = options["excludeCredentials"].as_array().unwrap();
+    assert_eq!(excluded.len(), 1);
+    let result = stores.login(&key, 3, Some(&owner()), UP);
+    assert_eq!(result, Err(corrupt.clone()));
+
+    let passkey = Credential {
+        discoverable: true,
+        ..damaged
+    };
+    let mut stores = Stores::holding(&passkey);
+    assert_eq!(
+        stores.passwordless(&key, 3, &owner()),
+        Err(PasswordlessError::Refused(corrupt))
+    );
+}
+
+#[test]
 fn an_unsupported_row_does_not_block_enrolling_the_authenticator_again() {
     let (old, _) = row("ed25519");
     let (kept, _) = row("es256-second-factor");
@@ -724,6 +784,22 @@ fn a_damaged_row_is_refused_not_trusted() {
         let mut stores = Stores::holding(&credential);
         let result = stores.login(&key, 100, Some(&owner()), UP);
         assert_refused(&result, "corrupt");
+    }
+}
+
+#[test]
+fn upgrade_public_key_refuses_off_curve_ec_points() {
+    let corrupt = Error::WebAuthn("stored credential is corrupt".to_owned());
+    for (name, coord_len) in [("es256-second-factor", 32), ("es384", 48)] {
+        let (credential, _) = row(name);
+        let mut old = credential.public_key;
+        old[1..=coord_len].fill(0xff);
+        let mut current = old[..coord_len + 2].to_vec();
+        current[0] |= 0x80;
+        for blob in [old, current] {
+            let result = upgrade_public_key(&blob);
+            assert_eq!(result, Err(corrupt.clone()), "{name} {blob:?}");
+        }
     }
 }
 
