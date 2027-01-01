@@ -2,7 +2,8 @@
 //!
 //! A code has about 50 bits, so a plain hash of it is brute-forceable from a stolen database; the
 //! digest is an HMAC-SHA-256 under a key that lives outside the database. Spending a code is the
-//! caller's single conditional `UPDATE` (`... WHERE digest = ? AND used_at IS NULL`).
+//! caller's single conditional `UPDATE` (`... WHERE user_id = ? AND digest = ? AND used_at IS NULL`).
+//! The digest is not bound to a user: without `user_id` one account's code passes another's prompt.
 
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
