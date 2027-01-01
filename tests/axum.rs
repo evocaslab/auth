@@ -38,12 +38,8 @@ impl SessionAuthority for Fake {
         // A real authority awaits its database here.
         std::future::ready(match value {
             "boom" => Err(AuthenticateError),
-            "plain" => Ok(Some(Session {
-                user: "ann".into(),
-                stepped_up: false,
-            })),
-            // Needs percent-encoding in a cookie.
-            "a;b %20é" => Ok(Some(Session {
+            // The second one needs percent-encoding in a cookie.
+            "plain" | "a;b %20é" => Ok(Some(Session {
                 user: "ann".into(),
                 stepped_up: false,
             })),
