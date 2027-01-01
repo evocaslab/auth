@@ -1,6 +1,6 @@
 # User stories: auth
 
-Reviewed against the code on 2026-11-30.
+Reviewed against the code on 2027-01-01.
 
 One entry per goal an app developer reaches with `auth`, the Given/When/Then lines that confirm it, and the test that
 proves it. The rows follow [use-cases.md](use-cases.md) (same numbers). Status: `built` (every line names a test that
@@ -29,6 +29,9 @@ read), `planned`, `gap`.
 | US-16 | send a one-time e-mail link for one purpose             | Rust app developer | built   |
 | US-17 | sign a user in through an OIDC provider                 | Rust app developer | built   |
 | US-18 | alert on a sign-in from a new browser                   | Rust app developer | built   |
+| US-19 | go from a typed password to a full session              | Rust app developer | built   |
+| US-20 | end a signed-in session                                 | Rust app developer | built   |
+| US-21 | keep an uploaded file encrypted in the database         | Rust app developer | built   |
 
 ## US-1: hash a password and verify it at login
 
@@ -364,6 +367,62 @@ accept:
     test: this_was_not_me_is_a_single_use_link_that_ends_every_session
 proof:
   cmd: cargo test --all-features --test practices
+```
+
+## US-19: go from a typed password to a full session
+
+```yaml
+schema: 1
+id: US-19
+actor: Rust app developer
+goal: go from a typed password to a full session
+why: so that the app does not write the sign-in state machine, and a stranger cannot lock the account
+status: built
+accept:
+  - gwt: Given a wrong, unknown, over-long or passwordless login, when the password step runs, then the answers are alike.
+    test: unknown_wrong_long_and_passwordless_accounts_answer_alike
+  - gwt: Given a third party who keeps failing, when the user signs in, then the user is not locked out.
+    test: a_third_party_cannot_lock_the_user_out
+  - gwt: Given a half signed-in session of an account with a factor, when a factor change is asked, then it is refused.
+    test: a_pending_session_never_changes_factors_when_one_exists
+proof:
+  cmd: cargo test --all-features --test sign_in
+```
+
+## US-20: end a signed-in session
+
+```yaml
+schema: 1
+id: US-20
+actor: Rust app developer
+goal: end a signed-in session after a pause and after an absolute time, and delete the expired rows
+why: so that a forgotten or stolen session stops working, however busy it is kept
+status: built
+accept:
+  - gwt: Given a session with no request for the idle timeout, when it is checked, then it is expired.
+    test: an_idle_session_ends
+  - gwt: Given a busy session, when its lifetime ends, then it is expired and the cleanup bounds select it.
+    test: activity_does_not_extend_a_session_past_its_lifetime
+proof:
+  cmd: cargo test --all-features --test practices
+```
+
+## US-21: keep an uploaded file encrypted in the database
+
+```yaml
+schema: 1
+id: US-21
+actor: Rust app developer
+goal: keep an uploaded file encrypted in the database
+why: so that a dump alone shows nothing and a row moved elsewhere does not open
+status: built
+accept:
+  - gwt: Given a file, when it is sealed and opened, then it round trips and the stored value shows nothing of it.
+    test: what_is_sealed_opens_again_and_shows_nothing_of_itself
+  - gwt: Given a sealed file, when it is opened with another key, label or context, then it does not open.
+    test: another_master_label_or_context_does_not_open
+proof:
+  cmd: cargo test --all-features --test sealed
 ```
 
 ## Retired

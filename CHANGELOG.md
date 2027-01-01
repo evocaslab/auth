@@ -6,6 +6,11 @@ Every major version carries a __Migration__ line: what a consumer changes to upg
 
 ## [Unreleased]
 
+### Fixed: fullwidth characters in an e-mail domain
+
+- `email::normalize` refuses a domain that the IDNA mapping turns into `@`, whitespace, a control character or one of
+  `<>,;"` (for example a fullwidth `@`). Before, it returned an address that broke its own rules.
+
 ### Fixed: the sliding session cookie of `require_auth`
 
 - The refreshed cookie is percent-encoded, as `CookieJar` reads it, so a token with `%`, `;`, spaces or non-ASCII text

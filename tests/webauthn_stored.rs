@@ -371,6 +371,19 @@ fn enrolment_refuses_ed25519_a_longer_rsa_key_and_an_unverified_passkey() {
 }
 
 #[test]
+fn enrolment_refuses_a_credential_id_under_16_bytes() {
+    let mut key = Authenticator::es256(48);
+    key.id = vec![0x48; 15];
+    let mut stores = Stores::default();
+    let result = enrol(&mut stores, &key, false, 0x41);
+    assert_eq!(
+        result,
+        Err(Error::WebAuthn("unusable credential id".to_owned()))
+    );
+    assert_eq!(stores.credentials.find(&key.id), Ok(None));
+}
+
+#[test]
 fn enrolment_refuses_a_framed_or_foreign_page_and_no_user_presence() {
     let key = Authenticator::es256(47);
     for (flags, extra) in [
@@ -596,6 +609,18 @@ fn an_unsupported_row_is_not_asked_for_at_login() {
         rp().start_authentication(&stores.credentials, &mut ceremonies, &owner()),
         Err(Error::UnsupportedCredential)
     );
+}
+
+#[test]
+fn an_old_row_requiring_verified_registration_without_uv_is_corrupt() {
+    let (good, key) = row("es256-second-factor");
+    // Registered without user verification; byte 34 is the old `credProtect` (3: verification required).
+    assert_eq!(good.state[0], 0);
+    let mut public_key = good.public_key.clone();
+    public_key[34] = 3;
+    let mut stores = Stores::holding(&Credential { public_key, ..good });
+    let result = stores.login(&key, 100, Some(&owner()), UP);
+    assert_refused(&result, "corrupt");
 }
 
 /// An RS256 `public_key` blob with a modulus of `len` bytes, in the old (`0x03`) or current (`0x83`) encoding.

@@ -72,7 +72,15 @@ pub fn normalize(raw: &str) -> Result<String> {
             && !label.starts_with('-')
             && !label.ends_with('-')
     });
-    if !domain.contains('.') || !labels_ok || domain.len() > MAX_DOMAIN_LEN {
+    // The IDNA mapping turns fullwidth forms into ASCII, so the character rules are checked again on its result.
+    let forbidden = |c: char| {
+        c.is_whitespace() || c.is_control() || matches!(c, '@' | '<' | '>' | ',' | ';' | '"')
+    };
+    if !domain.contains('.')
+        || !labels_ok
+        || domain.len() > MAX_DOMAIN_LEN
+        || domain.chars().any(forbidden)
+    {
         return Err(Error::Email("the domain is not valid"));
     }
     let email = format!("{local}@{domain}");

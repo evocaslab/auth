@@ -440,6 +440,28 @@ mod tests {
     }
 
     #[test]
+    fn invalid_argon2_params_are_refused() {
+        let cheap = Params::cheap();
+        for params in [
+            Params {
+                memory_kib: 0,
+                ..cheap
+            },
+            Params {
+                iterations: 0,
+                ..cheap
+            },
+            Params {
+                parallelism: 0,
+                ..cheap
+            },
+        ] {
+            let result = Hasher::new(params);
+            assert!(matches!(result, Err(Error::Hash(_))), "{params:?}");
+        }
+    }
+
+    #[test]
     fn the_too_short_message_never_names_another_minimum() {
         let refusal = |min_len| Policy { min_len }.check("a", "").unwrap_err();
         for (min_len, text) in [
