@@ -544,6 +544,190 @@ fn user_handles_are_64_random_bytes() {
 
 const UV: u8 = 0x05;
 
+/// A store whose call named `fail` errors, as a database that is down would.
+#[derive(Default)]
+struct Broken {
+    inner: MemoryStore,
+    fail: &'static str,
+}
+
+impl Broken {
+    fn up(&self, call: &str) -> Result<(), &'static str> {
+        if self.fail == call {
+            return Err("down");
+        }
+        Ok(())
+    }
+}
+
+impl CredentialStore for Broken {
+    type Error = &'static str;
+
+    fn list(&self, user: &UserHandle) -> Result<Vec<Credential>, Self::Error> {
+        self.up("list")?;
+        self.inner.list(user).map_err(|never| match never {})
+    }
+
+    fn find(&self, id: &[u8]) -> Result<Option<Credential>, Self::Error> {
+        self.up("find")?;
+        self.inner.find(id).map_err(|never| match never {})
+    }
+
+    fn insert(&mut self, credential: &Credential) -> Result<bool, Self::Error> {
+        self.up("insert")?;
+        self.inner
+            .insert(credential)
+            .map_err(|never| match never {})
+    }
+
+    fn update_state(
+        &mut self,
+        id: &[u8],
+        previous: &[u8],
+        state: &[u8],
+        last_used_at: OffsetDateTime,
+    ) -> Result<bool, Self::Error> {
+        self.up("update_state")?;
+        self.inner
+            .update_state(id, previous, state, last_used_at)
+            .map_err(|never| match never {})
+    }
+
+    fn remove(&mut self, user: &UserHandle, id: &[u8]) -> Result<bool, Self::Error> {
+        self.up("remove")?;
+        self.inner.remove(user, id).map_err(|never| match never {})
+    }
+}
+
+impl CeremonyStore for Broken {
+    type Error = &'static str;
+
+    fn put(
+        &mut self,
+        key: [u8; 16],
+        state: Vec<u8>,
+        expires: OffsetDateTime,
+    ) -> Result<(), Self::Error> {
+        self.up("put")?;
+        self.inner
+            .put(key, state, expires)
+            .map_err(|never| match never {})
+    }
+
+    fn take(&mut self, key: &[u8; 16]) -> Result<Option<Vec<u8>>, Self::Error> {
+        self.up("take")?;
+        self.inner.take(key).map_err(|never| match never {})
+    }
+}
+
+fn down<T>(result: auth::Result<T>) -> bool {
+    matches!(result, Err(Error::Store(why)) if why == "down")
+}
+
+#[test]
+fn a_failing_store_stops_a_registration() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+
+    for fail in ["take", "insert"] {
+        let (mut credentials, mut ceremonies) = (Broken::default(), Broken::default());
+        let options = rp()
+            .start_registration(&credentials, &mut ceremonies, &info(&user))
+            .unwrap();
+        let response = key.register(&options, ORIGIN);
+        (credentials.fail, ceremonies.fail) = (fail, fail);
+        let done = rp().finish_registration(
+            &mut credentials,
+            &mut ceremonies,
+            &user,
+            response.as_bytes(),
+            "key",
+            now(),
+        );
+        assert!(down(done), "{fail}");
+    }
+}
+
+#[test]
+fn a_failing_store_stops_the_start_of_a_ceremony() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+
+    for fail in ["list", "put"] {
+        let mut healthy = Stores::default();
+        healthy.enrol(&user, &key, "key").unwrap();
+        let credentials = Broken {
+            inner: healthy.credentials,
+            fail,
+        };
+        let mut ceremonies = Broken {
+            fail,
+            ..Broken::default()
+        };
+        let started = rp().start_registration(&credentials, &mut ceremonies, &info(&user));
+        assert!(down(started), "{fail}");
+        let started = rp().start_authentication(&credentials, &mut ceremonies, &user);
+        assert!(down(started), "{fail}");
+    }
+}
+
+#[test]
+fn a_failing_store_stops_a_sign_in() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+
+    for fail in ["take", "list", "update_state"] {
+        let mut healthy = Stores::default();
+        healthy.enrol(&user, &key, "key").unwrap();
+        let mut credentials = Broken {
+            inner: healthy.credentials,
+            ..Broken::default()
+        };
+        let mut ceremonies = Broken::default();
+        let options = rp()
+            .start_authentication(&credentials, &mut ceremonies, &user)
+            .unwrap();
+        let response = key.assert(&options, ORIGIN, 1, &user);
+        (credentials.fail, ceremonies.fail) = (fail, fail);
+        let done = rp().finish_authentication(
+            &mut credentials,
+            &mut ceremonies,
+            &user,
+            response.as_bytes(),
+            now(),
+        );
+        assert!(down(done), "{fail}");
+    }
+}
+
+#[test]
+fn a_failing_store_stops_a_passwordless_sign_in() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+
+    for fail in ["take", "find", "update_state"] {
+        let mut healthy = Stores::default();
+        healthy.enrol_passkey(&user, &key, "phone").unwrap();
+        let mut credentials = Broken {
+            inner: healthy.credentials,
+            ..Broken::default()
+        };
+        let mut ceremonies = Broken::default();
+        let options = rp().start_passwordless(&mut ceremonies).unwrap();
+        let response = key.assert_with(&options, ORIGIN, 1, &user, UV);
+        (credentials.fail, ceremonies.fail) = (fail, fail);
+        let done = rp().finish_passwordless(
+            &mut credentials,
+            &mut ceremonies,
+            response.as_bytes(),
+            now(),
+        );
+        assert!(
+            matches!(
+                done,
+                Err(PasswordlessError::Refused(Error::Store(ref why))) if why == "down"
+            ),
+            "{fail}"
+        );
+    }
+}
+
 impl Stores {
     fn enrol_passkey(
         &mut self,
