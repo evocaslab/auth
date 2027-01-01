@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
 
-use auth::federation::{Claims, Identity};
+use auth::federation::{Claims, Identity, MAX_SUB_LEN};
 use auth::oidc::{
     Callback, Error, IssMetadata, Metadata, PENDING_TTL, Pending, PendingLogins, Provider, Verified,
 };
@@ -679,4 +679,32 @@ fn pending_login_survives_a_round_trip_through_json() {
     provider
         .finish(restored, &callback, now(), &http(&issuer))
         .unwrap();
+}
+
+#[test]
+fn token_response_without_id_token_is_refused() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    let provider = issuer.provider();
+    let (url, pending) = provider.begin(now());
+    let callback = issuer.authorize(&url, "subject-1", |_| {});
+    let no_id_token = |_: Request<Vec<u8>>| -> Result<Response<Vec<u8>>, io::Error> {
+        let body = json!({ "access_token": "access", "token_type": "Bearer" }).to_string();
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/json")
+            .body(body.into_bytes())
+            .unwrap())
+    };
+    let result = provider.finish(pending, &callback, now(), &no_id_token);
+    assert_eq!(result, Err(Error::NoIdToken));
+}
+
+#[test]
+fn empty_or_overlong_sub_is_refused() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    let provider = issuer.provider();
+    for sub in [String::new(), "x".repeat(MAX_SUB_LEN + 1)] {
+        let result = sign_in(&issuer, &provider, |s| s.sub = sub);
+        assert_eq!(result, Err(Error::BadIdentity));
+    }
 }

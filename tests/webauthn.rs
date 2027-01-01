@@ -1309,3 +1309,111 @@ fn passwordless_refuses_another_origin() {
         "{result:?}"
     );
 }
+
+/// A credential store whose compare-and-set always loses, simulating a parallel login.
+struct LostCas(MemoryStore);
+
+impl CredentialStore for LostCas {
+    type Error = std::convert::Infallible;
+
+    fn list(&self, user: &UserHandle) -> Result<Vec<Credential>, Self::Error> {
+        self.0.list(user)
+    }
+
+    fn find(&self, id: &[u8]) -> Result<Option<Credential>, Self::Error> {
+        self.0.find(id)
+    }
+
+    fn insert(&mut self, credential: &Credential) -> Result<bool, Self::Error> {
+        self.0.insert(credential)
+    }
+
+    fn update_state(
+        &mut self,
+        _id: &[u8],
+        _previous: &[u8],
+        _state: &[u8],
+        _last_used_at: OffsetDateTime,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    fn remove(&mut self, user: &UserHandle, id: &[u8]) -> Result<bool, Self::Error> {
+        self.0.remove(user, id)
+    }
+}
+
+#[test]
+fn finish_authentication_refuses_when_compare_and_set_loses() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut stores = Stores::default();
+    stores.enrol(&user, &key, "key").unwrap();
+    let options = rp()
+        .start_authentication(&stores.credentials, &mut stores.ceremonies, &user)
+        .unwrap();
+    let response = key.assert(&options, ORIGIN, 1, &user);
+    let mut credentials = LostCas(stores.credentials);
+    let result = rp().finish_authentication(
+        &mut credentials,
+        &mut stores.ceremonies,
+        &user,
+        response.as_bytes(),
+        now(),
+    );
+    assert!(
+        matches!(&result, Err(Error::WebAuthn(why)) if why.contains("parallel login")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn finish_passwordless_refuses_when_compare_and_set_loses() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut stores = Stores::default();
+    stores.enrol_passkey(&user, &key, "phone").unwrap();
+    let options = rp().start_passwordless(&mut stores.ceremonies).unwrap();
+    let response = key.assert_with(&options, ORIGIN, 1, &user, UV);
+    let mut credentials = LostCas(stores.credentials);
+    let result = rp().finish_passwordless(
+        &mut credentials,
+        &mut stores.ceremonies,
+        response.as_bytes(),
+        now(),
+    );
+    let Err(PasswordlessError::Refused(Error::WebAuthn(why))) = &result else {
+        panic!("expected refused WebAuthn error, got {result:?}");
+    };
+    assert!(why.contains("parallel login"), "{why}");
+}
+
+#[test]
+fn start_registration_refuses_empty_or_control_user_names() {
+    let user = UserHandle::generate();
+    let mut stores = Stores::default();
+    let cases = [
+        ("", None),
+        ("alice\n", None),
+        ("alice\0", None),
+        ("alice@example.com", Some("")),
+        ("alice@example.com", Some("Alice\n")),
+        ("alice@example.com", Some("Alice\0")),
+    ];
+    for (name, display_name) in cases {
+        let info = UserInfo {
+            handle: &user,
+            name,
+            display_name,
+        };
+        let second_factor =
+            rp().start_registration(&stores.credentials, &mut stores.ceremonies, &info);
+        let passkey =
+            rp().start_passkey_registration(&stores.credentials, &mut stores.ceremonies, &info);
+        for result in [second_factor, passkey] {
+            assert_eq!(
+                result,
+                Err(Error::WebAuthn("unusable user name".to_owned())),
+                "{name:?} {display_name:?}"
+            );
+        }
+    }
+}
