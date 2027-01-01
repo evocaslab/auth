@@ -553,6 +553,26 @@ fn a_forced_enrolment_enrols_the_first_factor_only() {
     );
 }
 
+#[test]
+fn a_client_over_its_budget_cannot_begin_a_second_step() {
+    let mut app = app_with(Config {
+        client_attempts: 2,
+        ..Config::default()
+    });
+    app.enrolled = totp();
+    let token = app.pending();
+    for _ in 0..2 {
+        assert!(app.password(&wrong_password(), &ELSEWHERE).is_err());
+    }
+    assert!(matches!(
+        app.engine.begin(&token, &ELSEWHERE, now()),
+        Err(Refused::Throttled { .. })
+    ));
+    // the refused call used nothing of the pending sign-in: another client still finishes it
+    let attempt = app.engine.begin(&token, &HOME, now()).expect("intact");
+    assert_eq!(app.engine.finish(attempt, Factor::Totp, now()), Ok(7));
+}
+
 fn app_with(config: Config) -> App {
     let hasher = Hasher::new(Params::cheap()).expect("params");
     let phc = hasher.hash(&right_password()).expect("hash");
