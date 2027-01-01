@@ -544,6 +544,66 @@ fn user_handles_are_64_random_bytes() {
 
 const UV: u8 = 0x05;
 
+/// Bodies that are no `credential.toJSON()`, and one whose `clientDataJSON` is no JSON.
+fn malformed(response: &str) -> Vec<Vec<u8>> {
+    let mut garbled: Value = serde_json::from_str(response).unwrap();
+    garbled["response"]["clientDataJSON"] = json!(B64.encode("not json"));
+    let mut bodies: Vec<Vec<u8>> = ["", "{", "[]", "null", "{}"]
+        .iter()
+        .map(|body| body.as_bytes().to_vec())
+        .collect();
+    bodies.push(garbled.to_string().into_bytes());
+    bodies
+}
+
+#[test]
+fn a_malformed_response_is_refused_and_leaves_the_ceremony() {
+    let (user, key) = (UserHandle::generate(), Key::new(1));
+    let mut stores = Stores::default();
+    let Stores {
+        credentials,
+        ceremonies,
+    } = &mut stores;
+
+    let options = rp()
+        .start_registration(credentials, ceremonies, &info(&user))
+        .unwrap();
+    let response = key.register(&options, ORIGIN);
+    for body in malformed(&response) {
+        let done = rp().finish_registration(credentials, ceremonies, &user, &body, "key", now());
+        assert!(is_webauthn_error(&done), "{done:?}");
+    }
+    rp().finish_registration(
+        credentials,
+        ceremonies,
+        &user,
+        response.as_bytes(),
+        "key",
+        now(),
+    )
+    .unwrap();
+
+    let options = rp()
+        .start_authentication(credentials, ceremonies, &user)
+        .unwrap();
+    let response = key.assert(&options, ORIGIN, 1, &user);
+    for body in malformed(&response) {
+        let done = rp().finish_authentication(credentials, ceremonies, &user, &body, now());
+        assert!(is_webauthn_error(&done), "{done:?}");
+    }
+    rp().finish_authentication(credentials, ceremonies, &user, response.as_bytes(), now())
+        .unwrap();
+
+    let options = rp().start_passwordless(ceremonies).unwrap();
+    for body in malformed(&key.assert_with(&options, ORIGIN, 2, &user, UV)) {
+        let done = rp().finish_passwordless(credentials, ceremonies, &body, now());
+        assert!(
+            matches!(done, Err(PasswordlessError::Refused(Error::WebAuthn(_)))),
+            "{done:?}"
+        );
+    }
+}
+
 /// A store whose call named `fail` errors, as a database that is down would.
 #[derive(Default)]
 struct Broken {
