@@ -175,7 +175,9 @@ pub async fn require_auth<A: SessionAuthority>(
             // it (login, logout, password change) keeps its own.
             if let Some(value) = value
                 && !sets_session_cookie::<A>(&response)
+                // Percent-encoded, because `CookieJar` decodes what comes back.
                 && let Ok(header) = session_cookie::<A>(&value, authority.idle_timeout())
+                    .encoded()
                     .to_string()
                     .parse()
             {
@@ -190,8 +192,13 @@ pub async fn require_auth<A: SessionAuthority>(
 /// Whether the response already carries a `Set-Cookie` for the session cookie.
 fn sets_session_cookie<A: SessionAuthority>(response: &Response) -> bool {
     response.headers().get_all(SET_COOKIE).iter().any(|v| {
-        v.to_str()
-            .is_ok_and(|s| s.starts_with(&format!("{}=", A::COOKIE_NAME)))
+        // The name as the next request's `CookieJar` would read it; a value that does not decode
+        // still names its cookie.
+        v.to_str().is_ok_and(|s| {
+            Cookie::parse_encoded(s)
+                .or_else(|_| Cookie::parse(s))
+                .is_ok_and(|c| c.name() == A::COOKIE_NAME)
+        })
     })
 }
 

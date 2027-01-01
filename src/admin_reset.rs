@@ -18,7 +18,7 @@
 //!    reported in [`Done::alerted`] and does not undo the reset.
 //!
 //! Whether this administrator may manage this user (rights, scope, never oneself when the app forbids it) is the
-//! app's check before calling [`reset`], as with [`crate::access`].
+//! app's check before calling [`reset`], as with `access` (feature `access`).
 
 use time::OffsetDateTime;
 

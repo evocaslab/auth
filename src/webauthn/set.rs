@@ -44,7 +44,9 @@ struct Entry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KeyCounts {
-    /// Keys and passkeys of this RP ID (`Enrolled::webauthn`). Also step-up's `has_passkey` (`> 0`).
+    /// Keys and passkeys of this RP ID (`Enrolled::webauthn`). On the legacy RP ID this includes rows
+    /// without an RP ID, which cannot sign in: there step-up's `has_passkey` is `webauthn >
+    /// without_rp_id`, on any other RP ID `webauthn > 0`.
     pub webauthn: usize,
     /// How many of those are discoverable passkeys (`Enrolled::passkeys`). A row without an RP ID is never
     /// one: it cannot sign in, so it is no spare.

@@ -38,7 +38,8 @@ impl SessionAuthority for Fake {
         // A real authority awaits its database here.
         std::future::ready(match value {
             "boom" => Err(AuthenticateError),
-            "plain" => Ok(Some(Session {
+            // The second one needs percent-encoding in a cookie.
+            "plain" | "a;b %20é" => Ok(Some(Session {
                 user: "ann".into(),
                 stepped_up: false,
             })),
@@ -198,6 +199,36 @@ async fn a_handler_that_sets_the_cookie_is_not_refreshed_over() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cookies.len(), 1);
     assert!(cookies[0].starts_with("sid=new-token"), "{}", cookies[0]);
+}
+
+#[tokio::test]
+async fn a_refreshed_cookie_reads_back_as_the_same_value() {
+    let (status, cookies, _) = call("/me", Some("sid=a%3Bb%20%2520%C3%A9")).await;
+    assert_eq!(status, StatusCode::OK);
+    let pair = cookies[0].split(';').next().expect("name=value");
+    let (status, _, _) = call("/me", Some(pair)).await;
+    assert_eq!(status, StatusCode::OK, "{pair}");
+}
+
+#[tokio::test]
+async fn a_handler_cookie_is_recognised_by_its_parsed_name() {
+    for header in ["sid =; Max-Age=0", " sid=; Max-Age=0", "sid=%FF; Max-Age=0"] {
+        let app = Router::new()
+            .route(
+                "/logout",
+                get(move || async move { (AppendHeaders([(SET_COOKIE, header)]), "out") }),
+            )
+            .layer(from_fn_with_state(Fake, require_auth::<Fake>));
+        let request = Request::builder()
+            .uri("/logout")
+            .header(COOKIE, "sid=plain");
+        let response = app
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        let cookies = response.headers().get_all(SET_COOKIE).iter().count();
+        assert_eq!(cookies, 1, "{header:?}");
+    }
 }
 
 #[tokio::test]
