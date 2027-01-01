@@ -110,21 +110,24 @@ impl Stored {
         let tag = byte(&mut rest)?;
         let old = tag & CURRENT == 0;
         let key = match tag & !CURRENT {
-            ED25519 if old => return Err(Error::UnsupportedCredential),
-            P256 => PublicKey::P256 {
+            ED25519 if old => {
+                let _ = take::<32>(&mut rest)?;
+                None
+            }
+            P256 => Some(PublicKey::P256 {
                 x: take(&mut rest)?,
                 y_is_odd: boolean(&mut rest)?,
-            },
-            P384 => PublicKey::P384 {
+            }),
+            P384 => Some(PublicKey::P384 {
                 x: take(&mut rest)?,
                 y_is_odd: boolean(&mut rest)?,
-            },
+            }),
             RSA => {
                 let len = usize::from(u16::from_le_bytes(take(&mut rest)?));
                 let (n, tail) = rest.split_at_checked(len).ok_or_else(corrupt)?;
                 rest = tail;
                 let e = u32::from_le_bytes(take(&mut rest)?);
-                rsa_key(n, e)?
+                Some(rsa_key(n, e)?)
             }
             _ => return Err(corrupt()),
         };
@@ -144,8 +147,17 @@ impl Stored {
         if !rest.is_empty() {
             return Err(corrupt());
         }
-        if matches!(&key, PublicKey::Rsa { n, .. } if n.len() > RSA_MODULUS_VERIFIABLE) {
+        let Some(key) = key else {
             return Err(Error::UnsupportedCredential);
+        };
+        match &key {
+            PublicKey::P256 { .. } | PublicKey::P384 { .. } => {
+                let _ = key.to_cose()?;
+            }
+            PublicKey::Rsa { n, .. } if n.len() > RSA_MODULUS_VERIFIABLE => {
+                return Err(Error::UnsupportedCredential);
+            }
+            PublicKey::Rsa { .. } => {}
         }
         Ok(Self {
             key,

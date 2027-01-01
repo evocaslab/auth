@@ -16,7 +16,8 @@
 //!   session, so a capped session never exists uncapped.
 //! - At each request: read the column with [`Cap::from_column`] (an error refuses the request), decide
 //!   the user's rights as usual, then [`Cap::permits`] or [`Cap::limit`].
-//! - To restrict a live session: store `current.narrow(wanted)`. Full access again means a new
+//! - To restrict a live session: store `current.narrow(wanted)` and narrow `user_cap` with
+//!   `user_cap.narrow(wanted)` too, so [`raise`] cannot restore it. Full access again means a new
 //!   sign-in.
 //! - To cap a session from sign-in facts (for example a password on a new device): pass the app's
 //!   [`Rules`] to [`policy_cap`], and intersect the result with the user's chosen cap. When the
