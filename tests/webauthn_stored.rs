@@ -625,14 +625,47 @@ fn an_old_row_requiring_verified_registration_without_uv_is_corrupt() {
 
 /// An RS256 `public_key` blob with a modulus of `len` bytes, in the old (`0x03`) or current (`0x83`) encoding.
 fn rsa_blob(tag: u8, len: u16) -> Vec<u8> {
+    rsa_blob_of(tag, &vec![0xff; usize::from(len)], 65_537)
+}
+
+/// [`rsa_blob`] with this modulus and exponent.
+fn rsa_blob_of(tag: u8, n: &[u8], e: u32) -> Vec<u8> {
     let mut blob = vec![tag];
-    blob.extend(len.to_le_bytes());
-    blob.extend(vec![0xff; usize::from(len)]);
-    blob.extend(65_537_u32.to_le_bytes());
+    blob.extend(u16::try_from(n.len()).unwrap().to_le_bytes());
+    blob.extend(n);
+    blob.extend(e.to_le_bytes());
     if tag & 0x80 == 0 {
         blob.extend([0, 0]); // no extensions
     }
     blob
+}
+
+#[test]
+fn an_unusable_rsa_key_is_corrupt() {
+    let corrupt = Error::WebAuthn("stored credential is corrupt".to_owned());
+    let good = [0xff; 256];
+    let mut leading_zero = good;
+    leading_zero[0] = 0;
+    for tag in [0x03, 0x83] {
+        // The smallest usable key, so each case below differs from it in one property only.
+        assert!(upgrade_public_key(&rsa_blob_of(tag, &good, 3)).is_ok());
+        for (why, n, e) in [
+            ("128-byte modulus", &good[..128], 65_537),
+            ("255-byte modulus", &good[..255], 65_537),
+            ("2049-byte modulus", &[0xff; 2049][..], 65_537),
+            ("leading zero byte", &leading_zero[..], 65_537),
+            ("e = 1", &good[..], 1),
+            ("e = 2", &good[..], 2),
+            ("even e above 3", &good[..], 65_536),
+            ("e over 3 bytes", &good[..], (1 << 24) + 1),
+        ] {
+            assert_eq!(
+                upgrade_public_key(&rsa_blob_of(tag, n, e)),
+                Err(corrupt.clone()),
+                "{tag:#x} {why}"
+            );
+        }
+    }
 }
 
 #[test]
