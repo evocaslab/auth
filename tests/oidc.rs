@@ -679,6 +679,19 @@ fn step_up_by_another_identity_is_refused() {
 }
 
 #[test]
+fn step_up_of_the_same_sub_at_another_issuer_is_refused() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    let provider = issuer.provider();
+    let identity = Identity::new(ISS_B, "subject-1").unwrap();
+    let (url, pending) = provider.begin_step_up(&identity, now());
+    let callback = issuer.authorize(&url, "subject-1", |_| {});
+    assert_eq!(
+        provider.finish(pending, &callback, now(), &http(&issuer)),
+        Err(Error::OtherIdentity)
+    );
+}
+
+#[test]
 fn pending_login_survives_a_round_trip_through_json() {
     let issuer = Issuer::new(ISS_A, Key::es256(7));
     let provider = issuer.provider();
