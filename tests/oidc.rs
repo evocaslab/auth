@@ -682,6 +682,22 @@ fn pending_login_survives_a_round_trip_through_json() {
 }
 
 #[test]
+fn a_redirect_uri_that_is_no_url_and_a_missing_token_endpoint_are_config_errors() {
+    let issuer = Issuer::new(ISS_A, Key::es256(7));
+    assert!(matches!(
+        Provider::new(issuer.metadata(), CLIENT_ID, None, "not a url"),
+        Err(Error::Config(_))
+    ));
+
+    let metadata = issuer.metadata().set_token_endpoint(None);
+    let provider = Provider::new(metadata, CLIENT_ID, None, REDIRECT).unwrap();
+    let (url, pending) = provider.begin(now());
+    let callback = issuer.authorize(&url, "subject-1", |_| {});
+    let result = provider.finish(pending, &callback, now(), &http(&issuer));
+    assert!(matches!(result, Err(Error::Config(_))), "{result:?}");
+}
+
+#[test]
 fn token_response_without_id_token_is_refused() {
     let issuer = Issuer::new(ISS_A, Key::es256(7));
     let provider = issuer.provider();
