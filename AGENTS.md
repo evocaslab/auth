@@ -57,8 +57,8 @@ This file holds only what is specific to this repo; it wins where the two differ
   `exclude-newer-package` after reading its advisory. Never commit a secret: the gitleaks hook stops it, a real hit
   is rotated. Details: [HQ supply-chain-security](https://hq.evocaslab.com/id/P-bsa8a/supply-chain-security).
 - __Needs__: `needs.yaml` states what the repo needs per context (tools, packages, services, display, env names,
-  network); add a new need in the same commit that introduces it, then `needs lint` and `render` (the README
-  table between the markers is generated). Never copy a pinned version into it. Details: HQ
+  network); add a new need in the same commit that introduces it, then `needs lint` and `render` (the table
+  of `docs/needs.md` between the markers is generated). Never copy a pinned version into it. Details: HQ
   [needs-by-context](https://hq.evocaslab.com/id/P-thgyd/needs-by-context).
 
 - To find HQ practices or backlog items, call the `hq` MCP tools first (`practices_for`, `practices_get`,
