@@ -13,8 +13,9 @@
 //! - After a successful sign-in (both factors done): [`classify`], then [`alert`]. On
 //!   [`Seen::Known`] call [`rotate`] and replace the row at [`Rotation::index`]; otherwise [`issue`]
 //!   and add [`Issued::known`]. Either way set the new [`Issued::cookie`], `HttpOnly`, `Secure`,
-//!   `SameSite=Lax`, `Max-Age` = [`FORGET_AFTER`]. A provider sign-in (`oidc`, a company broker) is a
-//!   successful sign-in too.
+//!   `SameSite=Lax`, `Path=/`, no `Domain` (a browser drops a `__Host-` cookie without these),
+//!   `Max-Age` = [`FORGET_AFTER`]. A provider sign-in (`oidc`, a company broker) is a successful
+//!   sign-in too.
 //! - Name the cookie per account, `__Host-device-<first 16 hex of SHA-256(user id)>`, so two people
 //!   sharing a browser do not overwrite each other's. Never count another account's cookie as a known
 //!   device of this one.
