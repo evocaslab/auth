@@ -2,6 +2,8 @@
 
 | Where | What |
 | --- | --- |
+| [usage.md](usage.md) | every module, the cargo features, the second-factor example, upgrading |
+| [needs.md](needs.md) | what to install to work on it, generated from `needs.yaml` |
 | [use-cases.md](use-cases.md) | what the library is for, one row per login step, and what is out of scope |
 | [sign-in-with-your-phone.md](sign-in-with-your-phone.md) | "sign in with your phone" (WebAuthn hybrid): what the site, phone and computer need, and what to offer a phone with no passkey |
 | [backlog/](backlog/README.md) | where to report a bug or ask for a feature |

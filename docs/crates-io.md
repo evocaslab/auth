@@ -16,7 +16,7 @@ cargo add evocaslab-auth --rename auth
 
 Where to read on:
 
-- [README](https://github.com/evocaslab/auth/blob/main/README.md): modules, features and examples
+- [Usage](https://github.com/evocaslab/auth/blob/main/docs/usage.md): modules, features and examples
 - [API reference](https://docs.rs/evocaslab-auth)
 - [Changelog](https://github.com/evocaslab/auth/blob/main/CHANGELOG.md), with a **Migration** line on each breaking
   change

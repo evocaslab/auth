@@ -64,7 +64,8 @@ lines first), then run the app's tests.
 
 ## Where to read more
 
-- `README.md`: install, module table, a full second-factor example.
+- `README.md`: install and a first example.
+- `docs/usage.md`: module table, features, a full second-factor example.
 - `docs/use-cases.md`: what the library is for and what is out of scope.
 - `cargo doc --open --all-features`: every public item has docs and examples.
 - `examples/login.rs` and `examples/second_factor.rs` (`cargo run --example second_factor --features webauthn`).

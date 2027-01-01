@@ -5,6 +5,10 @@
 Report it privately through GitHub's "Report a vulnerability" button on the repository's Security tab (a private
 security advisory), not in a public issue. Say which version or commit you used and how to reproduce it.
 
+## What watches the repo
+
+The gate runs `cargo deny` over the dependencies, and GitHub code scanning and Dependabot watch the repo.
+
 ## Known advisories in the dependency tree
 
 `cargo deny --all-features check` (part of `just q-check`) scans `Cargo.lock`. An advisory is ignored in `deny.toml`
